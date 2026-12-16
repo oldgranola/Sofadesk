@@ -1,21 +1,19 @@
 //! `sofadesk`: the SofaDesk command-line tool.
 //!
-//! Step 2 commands: show this device's ID, find devices, pair, ping, list and
-//! unpair. `listen` stands in for the PC service until step 3.
+//! Commands: show this device's ID, find devices, pair, ping, list and unpair,
+//! and send input to a paired PC running `sofadeskd` (keys, text, clicks,
+//! mouse moves, scrolling, links and the default remote buttons).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use sofadesk_core::identity::{self, DeviceIdentity};
-use sofadesk_core::message::{DeviceKind, Message};
-use sofadesk_core::net::{
-    DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, FoundVia, NetError, Node, NodeConfig, PeerInfo,
-    Session,
-};
+use sofadesk_core::message::{ButtonAction, DeviceKind, InputEvent, Message, MouseButton};
+use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, FoundVia, NetError, Node, NodeConfig, PeerInfo};
+use sofadesk_core::presets;
+use sofadesk_core::shortcut::Shortcut;
 use sofadesk_core::trust::TrustStore;
-use tokio::sync::Mutex;
 
 #[derive(Parser)]
 #[command(
@@ -45,16 +43,6 @@ struct Cli {
 enum Command {
     /// Show this device's name and ID.
     Id,
-    /// Wait for other devices: approve pairing requests and answer pings.
-    /// (The PC service will take over this job in step 3.)
-    Listen {
-        /// Port for encrypted connections.
-        #[arg(long, default_value_t = DEFAULT_QUIC_PORT)]
-        port: u16,
-        /// Port for the "who is there?" search.
-        #[arg(long, default_value_t = DEFAULT_DISCOVERY_PORT)]
-        discovery_port: u16,
-    },
     /// List devices on the network, plus paired devices.
     Find {
         /// How long to search, in seconds.
@@ -71,6 +59,66 @@ enum Command {
     Devices,
     /// Forget a paired device, by name or ID.
     Unpair { target: String },
+    /// Press a shortcut on the PC, for example `alt+super+8` or `f11`.
+    Key {
+        shortcut: String,
+        #[command(flatten)]
+        to: To,
+    },
+    /// Type text on the PC.
+    Type {
+        text: String,
+        #[command(flatten)]
+        to: To,
+    },
+    /// Click a mouse button on the PC: left (default), middle or right.
+    Click {
+        #[arg(default_value = "left")]
+        button: String,
+        /// Double-click.
+        #[arg(long)]
+        double: bool,
+        #[command(flatten)]
+        to: To,
+    },
+    /// Move the PC's mouse pointer by this many pixels (negative = left/up).
+    Move {
+        #[arg(allow_hyphen_values = true)]
+        dx: f32,
+        #[arg(allow_hyphen_values = true)]
+        dy: f32,
+        #[command(flatten)]
+        to: To,
+    },
+    /// Scroll on the PC: positive = down, negative = up.
+    Scroll {
+        #[arg(allow_hyphen_values = true)]
+        steps: f32,
+        #[command(flatten)]
+        to: To,
+    },
+    /// Open a web link in the PC's browser.
+    Open {
+        url: String,
+        #[command(flatten)]
+        to: To,
+    },
+    /// List the default remote buttons and the keys they send.
+    Buttons,
+    /// Press one of the default remote buttons, for example `lens` or `next-tab`.
+    Press {
+        button: String,
+        #[command(flatten)]
+        to: To,
+    },
+}
+
+/// Which paired device to send to.
+#[derive(clap::Args)]
+struct To {
+    /// Device name or ID (needed only if more than one device is paired).
+    #[arg(long)]
+    to: Option<String>,
 }
 
 const SEARCH: Duration = Duration::from_secs(3);
@@ -149,7 +197,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("Searching for {seconds} seconds...");
             let peers = node.discover(Duration::from_secs(seconds), &targets).await;
             if peers.is_empty() {
-                println!("No devices found. Is `sofadesk listen` running on the other device?");
+                println!("No devices found. Is `sofadeskd` running on the other device?");
             }
             for p in &peers {
                 print_peer(p);
@@ -209,99 +257,118 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             session.close().await;
             node.shutdown().await;
         }
-        Command::Listen {
-            port,
-            discovery_port,
-        } => {
-            let mut config = NodeConfig::listener(dir.clone(), name.clone(), DeviceKind::Desktop);
-            config.quic_port = port;
-            config.discovery_port = discovery_port;
-            config.mdns = !cli.no_mdns;
-            let node = Arc::new(Node::start(config).await?);
-            println!("Listening as \"{}\" ({}).", node.name(), node.id().short());
-            for addr in node.local_addrs() {
-                println!("  connections on {addr}, search on port {discovery_port}");
+        Command::Buttons => {
+            for b in presets::default_buttons() {
+                println!("{:<14} {:<10} {}", b.id, b.label, b.shortcut);
             }
-            println!("Press Ctrl+C to stop.");
-            let prompt_lock = Arc::new(Mutex::new(()));
-            let accept_loop = {
-                let node = node.clone();
-                async move {
-                    while let Some(result) = node.accept().await {
-                        match result {
-                            Ok(session) => {
-                                tokio::spawn(serve(session, prompt_lock.clone()));
-                            }
-                            Err(e) => eprintln!("A connection failed: {e}"),
-                        }
-                    }
+        }
+        Command::Key { shortcut, to } => {
+            let shortcut: Shortcut = shortcut.parse()?;
+            send(
+                client(),
+                &to,
+                Message::Input(InputEvent::Shortcut(shortcut)),
+            )
+            .await?;
+        }
+        Command::Press { button, to } => {
+            let preset = presets::default_buttons()
+                .into_iter()
+                .find(|b| b.id.eq_ignore_ascii_case(&button))
+                .ok_or_else(|| format!("no button called \"{button}\"; see `sofadesk buttons`"))?;
+            send(
+                client(),
+                &to,
+                Message::Input(InputEvent::Shortcut(preset.shortcut)),
+            )
+            .await?;
+        }
+        Command::Type { text, to } => {
+            send(client(), &to, Message::Input(InputEvent::Text(text))).await?;
+        }
+        Command::Click { button, double, to } => {
+            let button = match button.to_lowercase().as_str() {
+                "left" | "l" => MouseButton::Left,
+                "middle" | "m" => MouseButton::Middle,
+                "right" | "r" => MouseButton::Right,
+                other => {
+                    return Err(format!(
+                        "\"{other}\" is not a mouse button (left, middle or right)"
+                    )
+                    .into());
                 }
             };
-            tokio::select! {
-                _ = accept_loop => {}
-                _ = tokio::signal::ctrl_c() => println!("\nStopping."),
-            }
-            if let Ok(node) = Arc::try_unwrap(node) {
-                node.shutdown().await;
-            }
+            let action = if double {
+                ButtonAction::DoubleClick
+            } else {
+                ButtonAction::Click
+            };
+            send(
+                client(),
+                &to,
+                Message::Input(InputEvent::MouseButton { button, action }),
+            )
+            .await?;
+        }
+        Command::Move { dx, dy, to } => {
+            send(
+                client(),
+                &to,
+                Message::Input(InputEvent::MouseMove { dx, dy }),
+            )
+            .await?;
+        }
+        Command::Scroll { steps, to } => {
+            send(
+                client(),
+                &to,
+                Message::Input(InputEvent::Scroll { dx: 0.0, dy: steps }),
+            )
+            .await?;
+        }
+        Command::Open { url, to } => {
+            send(client(), &to, Message::OpenUrl(url)).await?;
         }
     }
     Ok(())
 }
 
-/// Handles one incoming connection for `listen`.
-async fn serve(mut session: Session, prompt_lock: Arc<Mutex<()>>) {
-    let who = format!("{} ({})", session.peer_name(), session.peer_id().short());
-    println!(
-        "{who} connected{}.",
-        if session.is_paired() {
-            ""
-        } else {
-            " (not paired)"
-        }
-    );
-    loop {
-        match session.recv().await {
-            Ok(Some(Message::PairRequest)) => {
-                let _guard = prompt_lock.lock().await;
-                println!();
-                println!("{who} wants to pair.");
-                println!();
-                println!("    Pairing code:  {}", session.pairing_code());
-                println!();
-                let accepted =
-                    ask("Does the other device show the same code? Accept? [y/N] ").await;
-                let result = if accepted {
-                    session
-                        .accept_pairing()
-                        .await
-                        .map(|_| println!("Paired with {who}."))
-                } else {
-                    session
-                        .reject_pairing("declined")
-                        .await
-                        .map(|_| println!("Declined {who}."))
-                };
-                if let Err(e) = result {
-                    eprintln!("Pairing with {who} failed: {e}");
-                }
+/// Connects to a paired device, sends one message and closes.
+async fn send(
+    config: NodeConfig,
+    to: &To,
+    message: Message,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let node = Node::start(config).await?;
+    let target = match &to.to {
+        Some(t) => t.clone(),
+        None => match node.paired().as_slice() {
+            [only] => only.id.clone(),
+            [] => {
+                return Err(
+                    "no paired devices yet; pair one with: sofadesk pair <name or IP address>"
+                        .into(),
+                );
             }
-            Ok(Some(Message::Ping(n))) => {
-                if session.send(&Message::Pong(n)).await.is_err() {
-                    break;
-                }
-                println!("Ping from {who}.");
-            }
-            Ok(Some(Message::PairReject { .. })) => println!("{who} cancelled pairing."),
-            Ok(Some(other)) => println!("From {who}: {other:?}"),
-            Ok(None) => break,
-            Err(e) => {
-                eprintln!("{who}: {e}");
-                break;
-            }
-        }
+            _ => return Err("more than one device is paired; choose one with --to <name>".into()),
+        },
+    };
+    let peer = node.find(&target, SEARCH).await?;
+    let mut session = node.connect(&peer).await?;
+    if !session.is_paired() {
+        session.close().await;
+        node.shutdown().await;
+        return Err(format!(
+            "{} is not paired; pair first with: sofadesk pair {target}",
+            peer.label()
+        )
+        .into());
     }
-    println!("{who} disconnected.");
+    session.send(&message).await?;
+    println!("Sent to {}.", session.peer_name());
+    session.close().await;
+    node.shutdown().await;
+    Ok(())
 }
 
 /// Asks a yes/no question on the terminal. Anything but y/yes is no.

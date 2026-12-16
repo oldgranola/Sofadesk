@@ -19,23 +19,38 @@ Build the command-line tool once (from the repository folder):
 cargo build --release
 ```
 
-The program is then `target/release/sofadesk`. Main commands:
+This makes two programs in `target/release/`:
+
+- `sofadeskd`: the PC service. Run it on the PC to be controlled. It asks you
+  to approve pairing, then lets paired devices move the mouse, press keys,
+  type and open links. Add `--dry-run` to print input instead of doing it.
+- `sofadesk`: the command-line tool. Main commands:
 
 | Command | What it does |
 | --- | --- |
 | `sofadesk id` | Show this device's name and ID |
-| `sofadesk listen` | Wait for other devices; approve pairing; answer pings |
 | `sofadesk find` | List devices on the network and paired devices |
 | `sofadesk pair <name or IP>` | Pair with a device (both show a 6-digit code) |
 | `sofadesk ping <name or IP>` | Check the connection |
 | `sofadesk devices` | List paired devices |
 | `sofadesk unpair <name>` | Forget a paired device |
+| `sofadesk buttons` | List the default remote buttons |
+| `sofadesk press <button>` | Press a default button, e.g. `lens`, `zoom-in`, `next-tab` |
+| `sofadesk key <shortcut>` | Press a shortcut, e.g. `alt+super+8` or `f11` |
+| `sofadesk type "<text>"` | Type text |
+| `sofadesk click [left\|middle\|right] [--double]` | Click |
+| `sofadesk move <dx> <dy>` | Move the pointer by pixels |
+| `sofadesk scroll <steps>` | Scroll (negative = up) |
+| `sofadesk open <url>` | Open a web link in the PC's browser |
+
+With more than one paired device, add `--to <name>` to the sending commands.
 
 To act as a second device on the same computer, add
 `--config-dir /tmp/sofadesk-test --name Test` to the command.
 
 Network ports: UDP 47020 (encrypted connections) and UDP 47021 (search).
-mDNS uses UDP 5353. If a firewall is on (`sudo ufw status`), allow them with
+mDNS uses UDP 5353. Remote mouse and keyboard need an X11 desktop session
+(Linux Mint Cinnamon's normal session); Wayland is not supported yet. If a firewall is on (`sudo ufw status`), allow them with
 `sudo ufw allow 47020:47021/udp`.
 
 ## Where things are documented
