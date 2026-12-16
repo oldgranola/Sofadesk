@@ -1,0 +1,26 @@
+[package]
+name = "sofadesk-mobile"
+description = "The SofaDesk core packaged for the Android app (through UniFFI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "sofadesk_mobile"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# Writes the Kotlin code the Android app uses to call this library.
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+sofadesk-core.workspace = true
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }
+uniffi = { version = "0.33.0", features = ["cli"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }

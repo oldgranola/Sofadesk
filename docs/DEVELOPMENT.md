@@ -56,6 +56,61 @@ mDNS uses UDP 5353. Remote mouse and keyboard need an X11 desktop session
 (Linux Mint Cinnamon's normal session); Wayland is not supported yet. If a firewall is on (`sudo ufw status`), allow them with
 `sudo ufw allow 47020:47021/udp`.
 
+## The Android app
+
+The app's screens are Kotlin (Jetpack Compose) in `android/`. Everything else
+(finding PCs, pairing, sending input) is the Rust core, packaged by
+`crates/mobile` and called through UniFFI. See `android/README.md`.
+
+### Getting the test APK onto your phone
+
+GitHub builds the APK on every pull request ("Android APK" workflow).
+
+1. On the pull request page, open the **Checks** tab, then **Android APK** in
+   the left list, then **Summary**. Under **Artifacts**, click
+   **sofadesk-android-apk** to download a zip.
+2. Unzip it; it holds `sofadesk.apk`:
+   ```
+   cd ~/Downloads && unzip -o sofadesk-android-apk.zip
+   ```
+3. Find your phone's name in KDE Connect:
+   ```
+   kdeconnect-cli -l
+   ```
+4. Send the APK to the phone (put your phone's name in the quotes):
+   ```
+   kdeconnect-cli -n "Your phone name" --share ~/Downloads/sofadesk.apk
+   ```
+5. On the phone, tap the KDE Connect notification (or open the file from
+   Downloads) and tap **Install**. The first time, Android asks you to allow
+   installing apps from KDE Connect or Files: allow it.
+
+Each test APK is signed with the same test key (`android/app/debug.keystore`),
+so a new one installs over the old one and keeps your pairing.
+
+### Pairing the phone with your PC
+
+1. On the PC, start the service and leave the window open:
+   ```
+   cargo run --release -p sofadesk-service --bin sofadeskd
+   ```
+2. On the phone, open SofaDesk. Your PC appears in the list (if not, type the
+   PC's IP address and tap **Search**; `hostname -I` shows it).
+3. Tap the PC. The phone shows a 6-digit code; the PC window shows a code too.
+   If they match, type `y` and press Enter in the PC window.
+4. The remote screen opens. Next time the app connects to that PC by itself.
+
+### Building the APK yourself (optional)
+
+Needs Android Studio (or the Android SDK and NDK), Java 17, and
+`cargo install cargo-ndk`, plus `rustup target add aarch64-linux-android`.
+
+```
+cd ~/Projects/sofadesk && android/build-rust.sh && cd android && ./gradlew assembleDebug
+```
+
+The APK is then in `android/app/build/outputs/apk/debug/`.
+
 ## Where things are documented
 
 - **Pull requests** carry the record of each change: what it does, how to try
@@ -68,7 +123,10 @@ mDNS uses UDP 5353. Remote mouse and keyboard need an X11 desktop session
 ## Automatic tests
 
 GitHub runs the "Tests" workflow (`.github/workflows/ci.yml`) on every pull
-request and every change to `main`: formatting check, lint, then tests.
+request and every change to `main`: formatting check, lint, then tests. The
+"Android APK" workflow (`.github/workflows/android.yml`) builds the phone app
+alongside it; pause or restart it the same way, using the name `"Android APK"`
+(for example `gh workflow disable "Android APK" -R oldgranola/sofadesk`).
 
 ### Pausing automatic tests
 

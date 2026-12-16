@@ -17,7 +17,8 @@ Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw
 | `crates/service` | PC background service (`sofadeskd`): receives files, performs remote input |
 | `crates/cli` | Command-line tool (`sofadesk`) |
 | `crates/desktop` | Desktop app (egui) |
-| `android/` | Android app (Kotlin screens, Rust core via UniFFI); placeholder |
+| `crates/mobile` | The core packaged for Android (UniFFI) |
+| `android/` | Android app: Kotlin and Jetpack Compose screens over `crates/mobile` |
 
 ## Phases
 
