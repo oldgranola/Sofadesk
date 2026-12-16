@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+.idea/
+.vscode/
+.DS_Store
+# Android (for later)
+android/.gradle/
+android/build/
+android/local.properties
