@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Needs Rust 1.85 or newer (install from https://rustup.rs).
+Needs Rust 1.91 or newer (install from https://rustup.rs).
 
 ```
 cargo build
@@ -10,6 +10,33 @@ cargo test
 cargo clippy --all-targets
 cargo fmt
 ```
+
+## Trying SofaDesk on your PC
+
+Build the command-line tool once (from the repository folder):
+
+```
+cargo build --release
+```
+
+The program is then `target/release/sofadesk`. Main commands:
+
+| Command | What it does |
+| --- | --- |
+| `sofadesk id` | Show this device's name and ID |
+| `sofadesk listen` | Wait for other devices; approve pairing; answer pings |
+| `sofadesk find` | List devices on the network and paired devices |
+| `sofadesk pair <name or IP>` | Pair with a device (both show a 6-digit code) |
+| `sofadesk ping <name or IP>` | Check the connection |
+| `sofadesk devices` | List paired devices |
+| `sofadesk unpair <name>` | Forget a paired device |
+
+To act as a second device on the same computer, add
+`--config-dir /tmp/sofadesk-test --name Test` to the command.
+
+Network ports: UDP 47020 (encrypted connections) and UDP 47021 (search).
+mDNS uses UDP 5353. If a firewall is on (`sudo ufw status`), allow them with
+`sudo ufw allow 47020:47021/udp`.
 
 ## Where things are documented
 

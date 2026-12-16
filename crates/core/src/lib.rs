@@ -11,8 +11,10 @@
 
 pub mod identity;
 pub mod message;
+pub mod net;
 pub mod presets;
 pub mod shortcut;
+pub mod trust;
 
 /// The SofaDesk version, shared by every app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
