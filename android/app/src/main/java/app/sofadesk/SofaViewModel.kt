@@ -9,9 +9,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.sofadesk.core.Button
 import app.sofadesk.core.Device
 import app.sofadesk.core.Remote
 import app.sofadesk.core.SofaDesk
+import app.sofadesk.core.buttons as defaultButtons
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
@@ -61,7 +63,7 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var manualAddress by mutableStateOf(prefs.getString("manual_address", "") ?: "")
 
-    val buttons = app.sofadesk.core.buttons()
+    val buttons: List<Button> = defaultButtons()
 
     init {
         viewModelScope.launch {
