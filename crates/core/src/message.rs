@@ -75,6 +75,14 @@ pub enum Message {
     /// Check the connection; the other side answers with `Pong` and the same number.
     Ping(u64),
     Pong(u64),
+    /// Ask to pair. Both screens show the same 6-digit code (see
+    /// [`crate::net::pairing_code`]); the other side answers with
+    /// `PairAccept` or `PairReject` once its user decides.
+    PairRequest,
+    PairAccept,
+    PairReject {
+        reason: String,
+    },
     Input(InputEvent),
     /// Open this web address in the PC's default browser.
     OpenUrl(String),
@@ -183,6 +191,11 @@ mod tests {
         });
         round_trip(Message::Ping(7));
         round_trip(Message::Pong(7));
+        round_trip(Message::PairRequest);
+        round_trip(Message::PairAccept);
+        round_trip(Message::PairReject {
+            reason: "declined".into(),
+        });
         round_trip(Message::Input(InputEvent::MouseMove { dx: 5.0, dy: -3.5 }));
         round_trip(Message::Input(InputEvent::MouseButton {
             button: MouseButton::Left,

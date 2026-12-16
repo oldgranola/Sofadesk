@@ -1,5 +1,8 @@
 //! Device identity: a permanent Ed25519 key pair made on first run.
 //!
+//! The same key is the device's address on the network: connections are
+//! encrypted to it and authenticated by it (see [`crate::net`]).
+//!
 //! The public half is the device's ID, which nobody else can fake. The secret
 //! half stays in the settings folder (`identity.key`, readable only by the
 //! user on Linux and macOS) and never leaves the device.
@@ -7,8 +10,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-
-use ed25519_dalek::{SigningKey, VerifyingKey};
 
 /// File name of the secret key inside the settings folder.
 pub const KEY_FILE: &str = "identity.key";
@@ -29,7 +30,7 @@ pub enum IdentityError {
 /// This device's permanent identity.
 #[derive(Clone)]
 pub struct DeviceIdentity {
-    secret: SigningKey,
+    secret: iroh::SecretKey,
 }
 
 impl std::fmt::Debug for DeviceIdentity {
@@ -52,7 +53,7 @@ impl DeviceIdentity {
     /// Rebuilds an identity from its 32 secret bytes.
     pub fn from_secret_bytes(bytes: [u8; 32]) -> Self {
         Self {
-            secret: SigningKey::from_bytes(&bytes),
+            secret: iroh::SecretKey::from_bytes(&bytes),
         }
     }
 
@@ -61,14 +62,14 @@ impl DeviceIdentity {
         self.secret.to_bytes()
     }
 
-    /// The public key.
-    pub fn public_key(&self) -> VerifyingKey {
-        self.secret.verifying_key()
+    /// The secret key in the form the network layer uses.
+    pub fn secret_key(&self) -> &iroh::SecretKey {
+        &self.secret
     }
 
-    /// The device ID: the public key as 64 hexadecimal characters.
+    /// The device ID (the public key).
     pub fn id(&self) -> DeviceId {
-        DeviceId(self.public_key().to_bytes())
+        DeviceId(*self.secret.public().as_bytes())
     }
 
     /// Loads the identity from `dir`, or makes and saves a new one if there is none.
@@ -146,10 +147,34 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub struct DeviceId(pub [u8; 32]);
 
 impl DeviceId {
+    /// The network layer's form of this ID.
+    pub fn to_public_key(&self) -> Option<iroh::PublicKey> {
+        iroh::PublicKey::from_bytes(&self.0).ok()
+    }
+
+    /// Reads an ID written as 64 hexadecimal characters.
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if s.len() != 64 || !s.is_ascii() {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(Self(out))
+    }
+
     /// A short form for showing to people, such as `3f2a-9c1e`.
     pub fn short(&self) -> String {
         let h = self.to_string();
         format!("{}-{}", &h[0..4], &h[4..8])
+    }
+}
+
+impl From<iroh::PublicKey> for DeviceId {
+    fn from(key: iroh::PublicKey) -> Self {
+        Self(*key.as_bytes())
     }
 }
 
@@ -215,7 +240,12 @@ mod tests {
         let id = DeviceId([0xab; 32]);
         assert_eq!(id.to_string().len(), 64);
         assert_eq!(id.short(), "abab-abab");
-        let debug = format!("{:?}", DeviceIdentity::from_secret_bytes([1; 32]));
+        let identity = DeviceIdentity::from_secret_bytes([1; 32]);
+        let debug = format!("{identity:?}");
         assert!(!debug.contains("secret"));
+        let id = identity.id();
+        assert_eq!(DeviceId::from_hex(&id.to_string()), Some(id));
+        assert_eq!(DeviceId::from(id.to_public_key().unwrap()), id);
+        assert_eq!(DeviceId::from_hex("xyz"), None);
     }
 }

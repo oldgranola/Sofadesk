@@ -28,7 +28,7 @@ Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw
 
 ## Build
 
-Needs Rust 1.85 or newer.
+Needs Rust 1.91 or newer.
 
 ```
 cargo build

@@ -156,10 +156,10 @@ impl FromStr for Key {
         if let Some((_, c)) = CHAR_NAMES.iter().find(|(n, _)| *n == lower) {
             return Ok(Key::Char(*c));
         }
-        if let Some(num) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
-            if (1..=24).contains(&num) {
-                return Ok(Key::Named(NamedKey::F(num)));
-            }
+        if let Some(num) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+            && (1..=24).contains(&num)
+        {
+            return Ok(Key::Named(NamedKey::F(num)));
         }
         let mut chars = lower.chars();
         match (chars.next(), chars.next()) {
