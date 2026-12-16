@@ -11,6 +11,7 @@
 //!   [`crate::trust`]. Until then a device may only ping and ask to pair.
 
 pub mod lan;
+pub mod transfer;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -64,6 +65,8 @@ pub enum NetError {
     NotFound(String),
     #[error("more than one device matches \"{0}\"; use more of its ID")]
     Ambiguous(String),
+    #[error("file transfer failed: {0}")]
+    File(String),
 }
 
 fn err<E: std::fmt::Display>(f: fn(String) -> NetError) -> impl Fn(E) -> NetError {
@@ -468,7 +471,7 @@ impl Node {
             peer_name: peer_id.short(),
             peer_kind: None,
             conn,
-            send,
+            send: MessageSender(Arc::new(tokio::sync::Mutex::new(send))),
             recv,
             trust: self.trust.clone(),
         }
@@ -490,9 +493,27 @@ pub struct Session {
     peer_name: String,
     peer_kind: Option<DeviceKind>,
     conn: Connection,
-    send: SendStream,
+    send: MessageSender,
     recv: RecvStream,
     trust: Trust,
+}
+
+/// Sends messages on a session from any task (for example a background file
+/// transfer reporting that it finished). Cheap to clone.
+#[derive(Clone)]
+pub struct MessageSender(Arc<tokio::sync::Mutex<SendStream>>);
+
+impl MessageSender {
+    /// Sends one message.
+    pub async fn send(&self, message: &Message) -> Result<(), NetError> {
+        let frame = message.to_frame()?;
+        self.0
+            .lock()
+            .await
+            .write_all(&frame)
+            .await
+            .map_err(err(NetError::Stream))
+    }
 }
 
 impl Session {
@@ -535,11 +556,17 @@ impl Session {
 
     /// Sends one message.
     pub async fn send(&mut self, message: &Message) -> Result<(), NetError> {
-        let frame = message.to_frame()?;
-        self.send
-            .write_all(&frame)
-            .await
-            .map_err(err(NetError::Stream))
+        self.send.send(message).await
+    }
+
+    /// A sender for this session that other tasks can use.
+    pub fn sender(&self) -> MessageSender {
+        self.send.clone()
+    }
+
+    /// The underlying connection (for file streams).
+    pub fn connection(&self) -> Connection {
+        self.conn.clone()
     }
 
     /// Receives the next message. `Ok(None)` means the other side closed the
@@ -617,9 +644,10 @@ impl Session {
     }
 
     /// Closes the connection politely, after sent data has been delivered.
-    pub async fn close(mut self) {
-        let _ = self.send.finish();
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.send.stopped()).await;
+    pub async fn close(self) {
+        let mut send = self.send.0.lock().await;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
         self.conn.close(0u32.into(), b"bye");
     }
 

@@ -10,7 +10,10 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use sofadesk_core::identity::{self, DeviceIdentity};
 use sofadesk_core::message::{ButtonAction, DeviceKind, InputEvent, Message, MouseButton};
-use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, FoundVia, NetError, Node, NodeConfig, PeerInfo};
+use sofadesk_core::net::transfer::SendOutcome;
+use sofadesk_core::net::{
+    DEFAULT_DISCOVERY_PORT, FoundVia, NetError, Node, NodeConfig, PeerInfo, Session,
+};
 use sofadesk_core::presets;
 use sofadesk_core::shortcut::Shortcut;
 use sofadesk_core::trust::TrustStore;
@@ -100,6 +103,13 @@ enum Command {
     /// Open a web link in the PC's browser.
     Open {
         url: String,
+        #[command(flatten)]
+        to: To,
+    },
+    /// Send one or more files to a paired device.
+    Send {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
         #[command(flatten)]
         to: To,
     },
@@ -257,6 +267,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             session.close().await;
             node.shutdown().await;
         }
+        Command::Send { files, to } => {
+            send_files(client(), &to, &files).await?;
+        }
         Command::Buttons => {
             for b in presets::default_buttons() {
                 println!("{:<14} {:<10} {}", b.id, b.label, b.shortcut);
@@ -333,13 +346,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Connects to a paired device, sends one message and closes.
-async fn send(
-    config: NodeConfig,
-    to: &To,
-    message: Message,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let node = Node::start(config).await?;
+/// Connects to a paired device (the only one, or the one named with --to).
+async fn connect_paired(node: &Node, to: &To) -> Result<Session, Box<dyn std::error::Error>> {
     let target = match &to.to {
         Some(t) => t.clone(),
         None => match node.paired().as_slice() {
@@ -354,16 +362,72 @@ async fn send(
         },
     };
     let peer = node.find(&target, SEARCH).await?;
-    let mut session = node.connect(&peer).await?;
+    let session = node.connect(&peer).await?;
     if !session.is_paired() {
+        let label = peer.label();
         session.close().await;
-        node.shutdown().await;
-        return Err(format!(
-            "{} is not paired; pair first with: sofadesk pair {target}",
-            peer.label()
-        )
-        .into());
+        return Err(
+            format!("{label} is not paired; pair first with: sofadesk pair {target}").into(),
+        );
     }
+    Ok(session)
+}
+
+/// Sends files one after another, showing progress.
+async fn send_files(
+    config: NodeConfig,
+    to: &To,
+    files: &[PathBuf],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let node = Node::start(config).await?;
+    let mut session = connect_paired(&node, to).await?;
+    let mut failures = 0;
+    for path in files {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let result = session
+            .send_file(path, |sent, total| {
+                let percent = (sent * 100).checked_div(total).unwrap_or(100);
+                print!("\rSending {name}: {percent}%   ");
+                let _ = std::io::stdout().flush();
+            })
+            .await;
+        println!();
+        match result {
+            Ok(SendOutcome::Delivered) => println!("  {name} arrived safely."),
+            Ok(SendOutcome::Rejected(reason)) => {
+                failures += 1;
+                println!("  {} declined {name}: {reason}", session.peer_name());
+            }
+            Ok(SendOutcome::Damaged) => {
+                failures += 1;
+                println!("  {name} was damaged on the way and was discarded; try again.");
+            }
+            Err(e) => {
+                failures += 1;
+                println!("  {name} was not sent: {e}");
+            }
+        }
+    }
+    session.close().await;
+    node.shutdown().await;
+    if failures > 0 {
+        return Err(format!("{failures} of {} files were not delivered", files.len()).into());
+    }
+    Ok(())
+}
+
+/// Connects to a paired device, sends one message and closes.
+async fn send(
+    config: NodeConfig,
+    to: &To,
+    message: Message,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let node = Node::start(config).await?;
+    let mut session = connect_paired(&node, to).await?;
     session.send(&message).await?;
     println!("Sent to {}.", session.peer_name());
     session.close().await;
