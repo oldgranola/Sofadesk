@@ -23,7 +23,9 @@ This makes two programs in `target/release/`:
 
 - `sofadeskd`: the PC service. Run it on the PC to be controlled. It asks you
   to approve pairing, then lets paired devices move the mouse, press keys,
-  type and open links. Add `--dry-run` to print input instead of doing it.
+  type and open links, and saves files they send in `~/Downloads/SofaDesk`
+  (change with `--downloads <folder>`). Add `--dry-run` to print input
+  instead of doing it.
 - `sofadesk`: the command-line tool. Main commands:
 
 | Command | What it does |
@@ -34,6 +36,7 @@ This makes two programs in `target/release/`:
 | `sofadesk ping <name or IP>` | Check the connection |
 | `sofadesk devices` | List paired devices |
 | `sofadesk unpair <name>` | Forget a paired device |
+| `sofadesk send <files...>` | Send files; the PC saves them in `~/Downloads/SofaDesk` |
 | `sofadesk buttons` | List the default remote buttons |
 | `sofadesk press <button>` | Press a default button, e.g. `lens`, `zoom-in`, `next-tab` |
 | `sofadesk key <shortcut>` | Press a shortcut, e.g. `alt+super+8` or `f11` |

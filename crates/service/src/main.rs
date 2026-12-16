@@ -13,6 +13,7 @@ use clap::Parser;
 use input::{EnigoOutput, Output, Planner, PrintOutput};
 use sofadesk_core::identity;
 use sofadesk_core::message::{DeviceKind, InputEvent, Message};
+use sofadesk_core::net::transfer::{self, Offer};
 use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, Node, NodeConfig, Session};
 use tokio::sync::Mutex;
 
@@ -38,6 +39,9 @@ struct Args {
     /// Turn off mDNS.
     #[arg(long)]
     no_mdns: bool,
+    /// Folder for received files (default: ~/Downloads/SofaDesk).
+    #[arg(long, value_name = "FOLDER")]
+    downloads: Option<PathBuf>,
     /// Print received input instead of performing it (for testing).
     #[arg(long)]
     dry_run: bool,
@@ -98,6 +102,12 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     println!("Press Ctrl+C to stop.");
 
     let dry_run = args.dry_run;
+    let downloads = Arc::new(
+        args.downloads
+            .clone()
+            .unwrap_or_else(transfer::default_download_dir),
+    );
+    println!("Received files go to {}", downloads.display());
     let prompt_lock = Arc::new(Mutex::new(()));
     let accept_loop = {
         let node = node.clone();
@@ -113,6 +123,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                             prompt_lock.clone(),
                             jobs.clone(),
                             dry_run,
+                            downloads.clone(),
                         ));
                     }
                     Err(e) => eprintln!("A connection failed: {e}"),
@@ -161,6 +172,7 @@ async fn serve(
     prompt_lock: Arc<Mutex<()>>,
     jobs: mpsc::Sender<Job>,
     dry_run: bool,
+    downloads: Arc<PathBuf>,
 ) {
     let who = format!("{} ({})", session.peer_name(), session.peer_id().short());
     println!(
@@ -212,6 +224,26 @@ async fn serve(
                 Ok(()) => println!("{who} opened {url}"),
                 Err(e) => eprintln!("{who}: {e}"),
             },
+            Ok(Some(message @ Message::FileOffer { .. })) => {
+                let offer = Offer::from_message(&message).expect("is an offer");
+                println!(
+                    "Receiving \"{}\" ({}) from {who}...",
+                    offer.name,
+                    human_size(offer.size)
+                );
+                let (sender, conn, dir, who) = (
+                    session.sender(),
+                    session.connection(),
+                    (*downloads).clone(),
+                    who.clone(),
+                );
+                tokio::spawn(async move {
+                    match transfer::accept_and_receive(sender, conn, offer, dir).await {
+                        Ok(path) => println!("Saved {} (from {who})", path.display()),
+                        Err(e) => eprintln!("A file from {who} was not saved: {e}"),
+                    }
+                });
+            }
             Ok(Some(Message::PairReject { .. })) => println!("{who} cancelled pairing."),
             Ok(Some(_)) => {}
             Ok(None) => break,
@@ -223,6 +255,22 @@ async fn serve(
     }
     let _ = jobs.send(Job::Release(session_id));
     println!("{who} disconnected.");
+}
+
+/// A size such as "3.2 MB".
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// Opens a web address in the default browser. Only http and https links are
@@ -259,7 +307,13 @@ async fn ask(question: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_web_url;
+    use super::{human_size, is_web_url};
+
+    #[test]
+    fn sizes_read_well() {
+        assert_eq!(human_size(5), "5 bytes");
+        assert_eq!(human_size(3_200_000), "3.2 MB");
+    }
 
     #[test]
     fn only_plain_web_links_open() {
