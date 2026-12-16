@@ -34,3 +34,5 @@ Needs Rust 1.85 or newer.
 cargo build
 cargo test
 ```
+
+More detail, including how to pause the automatic tests: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
