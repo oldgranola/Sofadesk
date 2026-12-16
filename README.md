@@ -1,1 +1,36 @@
-# Sofadesk
+# SofaDesk
+
+Control your PC from the sofa. SofaDesk connects your Android phone and your
+computers for remote mouse and keyboard (with a focus on web browser control),
+file transfer, folder sync and cloud storage (rclone-like). It is written in
+Rust and does not depend on KDE Connect.
+
+Status: early planning. Private for now.
+
+Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw18bmBFhRPqUKHiLF3c1F)
+
+## Layout
+
+| Folder | What it is |
+| --- | --- |
+| `crates/core` | Shared engine: identity, pairing, connections, messages, transfer, sync |
+| `crates/service` | PC background service (`sofadeskd`): receives files, performs remote input |
+| `crates/cli` | Command-line tool (`sofadesk`) |
+| `crates/desktop` | Desktop app (egui) |
+| `android/` | Android app (Kotlin screens, Rust core via UniFFI); placeholder |
+
+## Phases
+
+1. **Connect, send, control.** Pairing, file sending, Android remote with browser buttons, Linux PC service.
+2. **Sync and command line.** Folder-tree sync between devices, clipboard, CLI, Windows support, MCP access.
+3. **Cloud storage.** OneDrive first, through Apache OpenDAL.
+4. **Extras.** Media controls, notifications, macOS, connecting away from home, optional KDE Connect bridge.
+
+## Build
+
+Needs Rust 1.85 or newer.
+
+```
+cargo build
+cargo test
+```
