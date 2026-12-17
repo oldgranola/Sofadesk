@@ -19,6 +19,10 @@ Phase 1 focus: remote web browser control.
   - A typing box: text is typed on the PC; a pasted `http(s)` link opens in
     the PC's browser instead. Enter and Backspace keys.
 
+- **Share screen:** SofaDesk is in Android's Share menu. A shared link opens
+  in the PC's browser; files are sent to the PC's downloads folder; other
+  text is saved there as a `.txt` file.
+
 Only the layout and behaviour are modeled on KDE Connect; no KDE Connect code
 is copied, because it is GPL licensed.
 
@@ -27,7 +31,9 @@ is copied, because it is GPL licensed.
 | Path | What it is |
 | --- | --- |
 | `app/src/main/java/app/sofadesk/SofaViewModel.kt` | App state; all calls into Rust, on one background thread |
-| `app/src/main/java/app/sofadesk/*Screen.kt` | The three screens |
+| `app/src/main/java/app/sofadesk/Core.kt` | The one shared Rust core and its background thread |
+| `app/src/main/java/app/sofadesk/*Screen.kt` | The devices, pairing and remote screens |
+| `app/src/main/java/app/sofadesk/Share.kt` | The Share menu entry and its sending screen |
 | `build-rust.sh` | Builds the Rust library for phones and writes its Kotlin bindings into `app/build/generated/uniffi` |
 | `app/debug.keystore` | Fixed test signing key (password `android`), so updates install over each other |
 

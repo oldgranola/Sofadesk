@@ -100,6 +100,18 @@ so a new one installs over the old one and keeps your pairing.
    If they match, type `y` and press Enter in the PC window.
 4. The remote screen opens. Next time the app connects to that PC by itself.
 
+### Sharing from the phone
+
+In any app, tap **Share** and pick **SofaDesk: send to PC**:
+
+- A web page or link opens in the PC's browser.
+- Photos and other files are saved in `~/Downloads/SofaDesk` on the PC (each
+  is checked on arrival).
+- Other text is saved there as `Shared text <date and time>.txt`.
+
+It goes to the PC you used last; with several paired PCs and none used yet,
+it asks which. `sofadeskd` must be running on the PC.
+
 ### Building the APK yourself (optional)
 
 Needs Android Studio (or the Android SDK and NDK), Java 17, and
