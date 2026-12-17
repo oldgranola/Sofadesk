@@ -1,0 +1,81 @@
+package app.sofadesk
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import app.sofadesk.core.Remote
+import app.sofadesk.core.SendProgress
+import app.sofadesk.core.SendResult
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.withContext
+
+/** One line of results on a sending screen; `ok` is null for plain notes. */
+data class ShareLine(val text: String, val ok: Boolean? = null)
+
+/**
+ * Sending files to the PC, shared by the Send tab and the Share menu.
+ *
+ * Android gives apps a stream for each chosen file, not a path, so each one
+ * is copied to the app's cache under its own name first, sent, and deleted.
+ */
+object FileSending {
+    private fun scratchDir(context: Context): File =
+        File(context.cacheDir, "share").apply { mkdirs() }
+
+    /** Deletes the copies made for sending. */
+    fun cleanUp(context: Context) {
+        scratchDir(context).deleteRecursively()
+    }
+
+    /** Copies chosen or shared content to a file named as the other app named it. Blocking. */
+    fun copyToScratch(context: Context, uri: Uri): File {
+        val resolver = context.contentResolver
+        var name: String? = null
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) name = c.getString(0)
+        }
+        val safe = (name ?: uri.lastPathSegment ?: "shared file")
+            .substringAfterLast('/')
+            .ifBlank { "shared file" }
+        val dir = File(scratchDir(context), System.nanoTime().toString()).apply { mkdirs() }
+        val file = File(dir, safe)
+        resolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "the file could not be opened" }
+            file.outputStream().use { input.copyTo(it) }
+        }
+        return file
+    }
+
+    /** Writes text to `Shared text <date and time>.txt`. Blocking. */
+    fun textToScratch(context: Context, text: String): File {
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(Date())
+        return File(scratchDir(context), "Shared text $stamp.txt").apply { writeText(text) }
+    }
+
+    /**
+     * Sends one file on the Rust thread. [onProgress] gets the fraction sent
+     * (0 to 1), from a background thread.
+     */
+    suspend fun send(remote: Remote, file: File, pcName: String, onProgress: (Float) -> Unit): ShareLine {
+        val name = file.name
+        val progress = object : SendProgress {
+            override fun progress(sent: ULong, total: ULong) {
+                onProgress(if (total == 0uL) 1f else sent.toFloat() / total.toFloat())
+            }
+        }
+        val result = withContext(Core.thread) { runCatching { remote.sendFile(file.absolutePath, progress) } }
+        return result.fold(
+            { outcome ->
+                when (outcome) {
+                    is SendResult.Delivered -> ShareLine("$name arrived on $pcName.", true)
+                    is SendResult.Rejected -> ShareLine("$pcName declined $name: ${outcome.reason}", false)
+                    is SendResult.Damaged -> ShareLine("$name arrived damaged; try again.", false)
+                }
+            },
+            { ShareLine("$name was not sent: ${it.message}", false) },
+        )
+    }
+}

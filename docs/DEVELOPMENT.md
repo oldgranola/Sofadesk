@@ -100,6 +100,29 @@ so a new one installs over the old one and keeps your pairing.
    If they match, type `y` and press Enter in the PC window.
 4. The remote screen opens. Next time the app connects to that PC by itself.
 
+### Sending from the phone
+
+In SofaDesk, open the **Send** tab (next to **Remote**):
+
+- **Choose files to send** opens the phone's file picker; pick one or more
+  files and they are saved in `~/Downloads/SofaDesk` on the PC.
+- Type or paste a link and tap **Send** to open it in the PC's browser; other
+  text is saved there as a note (`Shared text <date and time>.txt`).
+
+The build number is at the bottom of the Send tab and the devices screen,
+such as "SofaDesk 0.1.0 (build 12)"; it goes up with every GitHub build.
+
+SofaDesk is also in Android's Share menu, as **SofaDesk: send to PC**, for
+apps that have a Share button:
+
+- A web page or link opens in the PC's browser.
+- Photos and other files are saved in `~/Downloads/SofaDesk` on the PC (each
+  is checked on arrival).
+- Other text is saved there as `Shared text <date and time>.txt`.
+
+It goes to the PC you used last; with several paired PCs and none used yet,
+it asks which. `sofadeskd` must be running on the PC.
+
 ### Building the APK yourself (optional)
 
 Needs Android Studio (or the Android SDK and NDK), Java 17, and

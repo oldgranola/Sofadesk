@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use sofadesk_core::identity::DeviceId;
 use sofadesk_core::message::{ButtonAction, DeviceKind, InputEvent, Message, MouseButton};
+use sofadesk_core::net::transfer::SendOutcome;
 use sofadesk_core::net::{
     DEFAULT_DISCOVERY_PORT, FoundVia, NetError, Node, NodeConfig, PeerInfo, Session,
 };
@@ -88,6 +89,24 @@ pub struct Button {
     pub label: String,
     /// The keys the PC presses, such as `alt+super+=`.
     pub keys: String,
+}
+
+/// How sending a file ended.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum SendResult {
+    /// Arrived complete, and the checksum matched.
+    Delivered,
+    /// The PC declined it.
+    Rejected { reason: String },
+    /// Arrived damaged; the PC threw it away.
+    Damaged,
+}
+
+/// Told how far a file transfer has got.
+#[uniffi::export(callback_interface)]
+pub trait SendProgress: Send + Sync {
+    /// `sent` of `total` bytes have been sent.
+    fn progress(&self, sent: u64, total: u64);
 }
 
 /// The default remote-control buttons, in screen order.
@@ -341,6 +360,41 @@ impl Remote {
     /// Opens a web address (http or https) in the PC's browser.
     pub fn open_url(&self, url: String) -> Result<(), SofaError> {
         self.send(Message::OpenUrl(url))
+    }
+
+    /// Sends a file to the PC, which saves it in its downloads folder
+    /// (`~/Downloads/SofaDesk`). The PC sees the file's own name, so copy
+    /// shared content to a file with a good name first. Reconnects once if
+    /// the connection dropped.
+    pub fn send_file(
+        &self,
+        path: String,
+        progress: Box<dyn SendProgress>,
+    ) -> Result<SendResult, SofaError> {
+        let path = PathBuf::from(path);
+        self.runtime.block_on(async {
+            let mut guard = self.session.lock().await;
+            let alive = match guard.as_mut() {
+                Some(session) => session.ping().await.is_ok(),
+                None => false,
+            };
+            if !alive {
+                if let Some(old) = guard.take() {
+                    old.close().await;
+                }
+                let peer = self.refreshed_peer().await;
+                *guard = Some(self.node.connect(&peer).await?);
+            }
+            let session = guard.as_mut().expect("connected above");
+            let outcome = session
+                .send_file(&path, |sent, total| progress.progress(sent, total))
+                .await?;
+            Ok(match outcome {
+                SendOutcome::Delivered => SendResult::Delivered,
+                SendOutcome::Rejected(reason) => SendResult::Rejected { reason },
+                SendOutcome::Damaged => SendResult::Damaged,
+            })
+        })
     }
 
     /// Closes the connection. Call this from a background thread before

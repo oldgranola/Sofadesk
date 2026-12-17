@@ -5,6 +5,10 @@ plugins {
 }
 
 // The Rust library and its Kotlin bindings are made by ../build-rust.sh.
+
+// The build number goes up with every GitHub build ("Android APK" run
+// number), so each new APK shows a new number and installs as an update.
+val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val uniffiDir = layout.buildDirectory.dir("generated/uniffi")
 
 android {
@@ -15,8 +19,8 @@ android {
         applicationId = "app.sofadesk"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = buildNumber
+        versionName = "0.1.0 (build $buildNumber)"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
@@ -42,7 +46,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     sourceSets["main"].java.srcDir(uniffiDir.map { it.dir("kotlin") })
     sourceSets["main"].jniLibs.srcDir(uniffiDir.map { it.dir("jniLibs") })

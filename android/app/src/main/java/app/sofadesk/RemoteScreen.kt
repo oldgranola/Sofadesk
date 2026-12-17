@@ -21,7 +21,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +33,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -49,16 +50,14 @@ private const val TAP_MILLIS = 250L
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RemoteScreen(model: SofaViewModel) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Drops the on-screen keyboard so the touchpad is fully visible again.
+    val hideKeyboard = {
+        keyboard?.hide()
+        focus.clearFocus()
+    }
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                model.pcName,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f).padding(start = 8.dp),
-            )
-            TextButton(onClick = { model.showDevices() }) { Text("Devices") }
-        }
-
         // The fork's buttons first, then the browser buttons.
         FlowRow(
             Modifier.fillMaxWidth(),
@@ -78,6 +77,7 @@ fun RemoteScreen(model: SofaViewModel) {
             onScroll = { model.send(Action.Scroll(it.x, it.y)) },
             onTap = { model.send(Action.Click("left")) },
             onTwoFingerTap = { model.send(Action.Click("right")) },
+            onTouch = hideKeyboard,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
 
@@ -90,14 +90,14 @@ fun RemoteScreen(model: SofaViewModel) {
             }
         }
 
-        TypingRow(model)
+        TypingRow(model, hideKeyboard)
         model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
 /** A text box: text is typed on the PC when sent; Enter and Backspace keys. */
 @Composable
-private fun TypingRow(model: SofaViewModel) {
+private fun TypingRow(model: SofaViewModel, hideKeyboard: () -> Unit) {
     var text by remember { mutableStateOf("") }
     val sendText = {
         if (text.isNotEmpty()) {
@@ -109,6 +109,7 @@ private fun TypingRow(model: SofaViewModel) {
             }
             text = ""
         }
+        hideKeyboard()
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
@@ -142,8 +143,10 @@ private fun Touchpad(
     onScroll: (Offset) -> Unit,
     onTap: () -> Unit,
     onTwoFingerTap: () -> Unit,
+    onTouch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val touch by rememberUpdatedState(onTouch)
     val move by rememberUpdatedState(onMove)
     val scroll by rememberUpdatedState(onScroll)
     val tap by rememberUpdatedState(onTap)
@@ -155,6 +158,7 @@ private fun Touchpad(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    touch()
                     val start = down.uptimeMillis
                     var end = start
                     var fingers = 1

@@ -2,9 +2,10 @@ package app.sofadesk
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.net.wifi.WifiManager
-import android.os.Build
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -14,8 +15,7 @@ import app.sofadesk.core.Device
 import app.sofadesk.core.Remote
 import app.sofadesk.core.SofaDesk
 import app.sofadesk.core.buttons as defaultButtons
-import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,12 +37,12 @@ sealed interface Action {
 /**
  * Holds the connection to the Rust core and the app's state.
  *
- * Every call into Rust runs on one background thread ([rust]), so input
- * reaches the PC in the order it was made and never blocks the screen.
+ * Every call into Rust runs on [Core.thread], so input reaches the PC in
+ * the order it was made and never blocks the screen.
  */
 class SofaViewModel(app: Application) : AndroidViewModel(app) {
-    private val rust = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-    private val prefs = app.getSharedPreferences("sofadesk", Context.MODE_PRIVATE)
+    private val rust = Core.thread
+    private val prefs = Core.prefs(app)
     @Volatile private var core: SofaDesk? = null
     @Volatile private var remote: Remote? = null
     private val actions = Channel<Action>(Channel.UNLIMITED)
@@ -69,7 +69,7 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val started = withContext(rust) {
                 runCatching {
-                    core = SofaDesk(app.filesDir.absolutePath, Build.MODEL ?: "Android phone")
+                    core = Core.get(app)
                 }
             }
             started.onFailure {
@@ -77,7 +77,7 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             devices = withContext(rust) { core!!.paired() }
-            val last = prefs.getString("last_device", null)
+            val last = Core.lastDevice(app)
             if (last != null && devices.any { it.id == last }) connect(last) else search()
         }
         viewModelScope.launch { sendLoop() }
@@ -131,7 +131,7 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
             result.onFailure { status = "Could not connect: ${it.message}" }
             val (name, paired, code) = result.getOrNull() ?: return@launch
             pcName = name
-            prefs.edit().putString("last_device", deviceId).apply()
+            Core.setLastDevice(getApplication(), deviceId)
             if (paired) {
                 screen = Screen.Remote
             } else {
@@ -178,10 +178,72 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         val core = core ?: return
         viewModelScope.launch {
             withContext(rust) { runCatching { core.unpair(deviceId) } }
-            if (prefs.getString("last_device", null) == deviceId) {
-                prefs.edit().remove("last_device").apply()
+            if (Core.lastDevice(getApplication()) == deviceId) {
+                Core.setLastDevice(getApplication(), null)
             }
             devices = devices.map { if (it.id == deviceId) it.copy(paired = false) else it }
+        }
+    }
+
+    /** The file being sent from the Send tab and how far along (0 to 1). */
+    var sendCurrent by mutableStateOf<Pair<String, Float>?>(null)
+        private set
+    var sending by mutableStateOf(false)
+        private set
+    /** Results on the Send tab, newest last. */
+    val sendLines = mutableStateListOf<ShareLine>()
+
+    /** Sends files picked on the Send tab to the connected PC. */
+    fun sendFiles(uris: List<Uri>) {
+        val r = remote ?: return
+        if (uris.isEmpty() || sending) return
+        sending = true
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                for (uri in uris) {
+                    val file = withContext(Dispatchers.IO) {
+                        runCatching { FileSending.copyToScratch(app, uri) }
+                    }.getOrElse {
+                        sendLines += ShareLine("Could not read a file: ${it.message}", false)
+                        null
+                    } ?: continue
+                    val name = file.name
+                    sendCurrent = name to 0f
+                    sendLines += FileSending.send(r, file, pcName) { fraction ->
+                        viewModelScope.launch { sendCurrent = name to fraction }
+                    }
+                    sendCurrent = null
+                }
+            } finally {
+                withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
+                sendCurrent = null
+                sending = false
+            }
+        }
+    }
+
+    /** Sends text from the Send tab: a link opens on the PC, other text is saved there. */
+    fun sendText(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (t.startsWith("http://") || t.startsWith("https://")) {
+            send(Action.OpenUrl(t))
+            sendLines += ShareLine("Opened on $pcName: $t", true)
+            return
+        }
+        val r = remote ?: return
+        if (sending) return
+        sending = true
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { FileSending.textToScratch(app, t) }
+                sendLines += FileSending.send(r, file, pcName) {}
+            } finally {
+                withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
+                sending = false
+            }
         }
     }
 
@@ -239,12 +301,8 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         val r = remote
         remote = null
-        val c = core
-        core = null
-        Thread {
-            r?.let { it.disconnect(); it.destroy() }
-            c?.destroy()
-        }.start()
+        // The core itself stays: it is shared by the whole app.
+        Thread { r?.let { it.disconnect(); it.destroy() } }.start()
         super.onCleared()
     }
 }
