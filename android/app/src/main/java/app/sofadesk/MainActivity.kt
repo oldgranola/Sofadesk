@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
                         }
                         Screen.Remote -> {
                             BackHandler { model.showDevices() }
-                            RemoteScreen(model)
+                            ConnectedScreen(model)
                         }
                     }
                 }

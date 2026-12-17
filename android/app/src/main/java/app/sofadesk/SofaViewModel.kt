@@ -2,8 +2,10 @@ package app.sofadesk
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.net.wifi.WifiManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -13,6 +15,7 @@ import app.sofadesk.core.Device
 import app.sofadesk.core.Remote
 import app.sofadesk.core.SofaDesk
 import app.sofadesk.core.buttons as defaultButtons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -179,6 +182,68 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 Core.setLastDevice(getApplication(), null)
             }
             devices = devices.map { if (it.id == deviceId) it.copy(paired = false) else it }
+        }
+    }
+
+    /** The file being sent from the Send tab and how far along (0 to 1). */
+    var sendCurrent by mutableStateOf<Pair<String, Float>?>(null)
+        private set
+    var sending by mutableStateOf(false)
+        private set
+    /** Results on the Send tab, newest last. */
+    val sendLines = mutableStateListOf<ShareLine>()
+
+    /** Sends files picked on the Send tab to the connected PC. */
+    fun sendFiles(uris: List<Uri>) {
+        val r = remote ?: return
+        if (uris.isEmpty() || sending) return
+        sending = true
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                for (uri in uris) {
+                    val file = withContext(Dispatchers.IO) {
+                        runCatching { FileSending.copyToScratch(app, uri) }
+                    }.getOrElse {
+                        sendLines += ShareLine("Could not read a file: ${it.message}", false)
+                        null
+                    } ?: continue
+                    val name = file.name
+                    sendCurrent = name to 0f
+                    sendLines += FileSending.send(r, file, pcName) { fraction ->
+                        viewModelScope.launch { sendCurrent = name to fraction }
+                    }
+                    sendCurrent = null
+                }
+            } finally {
+                withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
+                sendCurrent = null
+                sending = false
+            }
+        }
+    }
+
+    /** Sends text from the Send tab: a link opens on the PC, other text is saved there. */
+    fun sendText(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (t.startsWith("http://") || t.startsWith("https://")) {
+            send(Action.OpenUrl(t))
+            sendLines += ShareLine("Opened on $pcName: $t", true)
+            return
+        }
+        val r = remote ?: return
+        if (sending) return
+        sending = true
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { FileSending.textToScratch(app, t) }
+                sendLines += FileSending.send(r, file, pcName) {}
+            } finally {
+                withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
+                sending = false
+            }
         }
     }
 

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,12 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.sofadesk.core.Device
-import app.sofadesk.core.SendProgress
-import app.sofadesk.core.SendResult
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,9 +104,6 @@ private fun Intent.streamListExtra(): List<Uri> =
         getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
     }
 
-/** One line on the sending screen. */
-data class ShareLine(val text: String, val ok: Boolean? = null)
-
 class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private var shared: Shared? = null
 
@@ -173,14 +164,11 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                     is Shared.Text -> {
-                        val stamp = SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(Date())
-                        val file = withContext(Dispatchers.IO) {
-                            scratchDir().resolve("Shared text $stamp.txt").apply { writeText(item.text) }
-                        }
+                        val file = withContext(Dispatchers.IO) { FileSending.textToScratch(app, item.text) }
                         sendFile(remote, file)
                     }
                     is Shared.Files -> for (uri in item.uris) {
-                        val file = withContext(Dispatchers.IO) { runCatching { copyToScratch(uri) } }
+                        val file = withContext(Dispatchers.IO) { runCatching { FileSending.copyToScratch(app, uri) } }
                             .getOrElse {
                                 lines += ShareLine("Could not read a shared file: ${it.message}", false)
                                 null
@@ -190,7 +178,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 withContext(Core.thread) { remote.disconnect(); remote.destroy() }
-                withContext(Dispatchers.IO) { scratchDir().deleteRecursively() }
+                withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
             }
             finished = true
         }
@@ -199,46 +187,10 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun sendFile(remote: app.sofadesk.core.Remote, file: File) {
         val name = file.name
         current = name to 0f
-        val progress = object : SendProgress {
-            override fun progress(sent: ULong, total: ULong) {
-                val fraction = if (total == 0uL) 1f else sent.toFloat() / total.toFloat()
-                viewModelScope.launch { current = name to fraction }
-            }
+        lines += FileSending.send(remote, file, target) { fraction ->
+            viewModelScope.launch { current = name to fraction }
         }
-        val result = withContext(Core.thread) { runCatching { remote.sendFile(file.absolutePath, progress) } }
         current = null
-        lines += result.fold(
-            { outcome ->
-                when (outcome) {
-                    is SendResult.Delivered -> ShareLine("$name arrived on $target.", true)
-                    is SendResult.Rejected -> ShareLine("$target declined $name: ${outcome.reason}", false)
-                    is SendResult.Damaged -> ShareLine("$name arrived damaged; try again.", false)
-                }
-            },
-            { ShareLine("$name was not sent: ${it.message}", false) },
-        )
-    }
-
-    private fun scratchDir(): File =
-        File(getApplication<Application>().cacheDir, "share").apply { mkdirs() }
-
-    /** Copies shared content to a file named as the other app named it. */
-    private fun copyToScratch(uri: Uri): File {
-        val resolver = getApplication<Application>().contentResolver
-        var name: String? = null
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) name = c.getString(0)
-        }
-        val safe = (name ?: uri.lastPathSegment ?: "shared file")
-            .substringAfterLast('/')
-            .ifBlank { "shared file" }
-        val dir = File(scratchDir(), System.nanoTime().toString()).apply { mkdirs() }
-        val file = File(dir, safe)
-        resolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "the other app did not provide the file" }
-            file.outputStream().use { input.copyTo(it) }
-        }
-        return file
     }
 
     private fun finish(message: String, ok: Boolean) {

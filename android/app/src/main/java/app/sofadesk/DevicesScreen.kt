@@ -28,7 +28,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.sofadesk.core.Device
-import app.sofadesk.core.version as coreVersion
 
 /** The list of PCs: search, connect, pair, forget. */
 @Composable
@@ -77,7 +76,7 @@ fun DevicesScreen(model: SofaViewModel) {
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "SofaDesk ${coreVersion()}",
+            "SofaDesk ${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodySmall,
         )
     }
