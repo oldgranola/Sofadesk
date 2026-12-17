@@ -1,6 +1,6 @@
 [package]
 name = "sofadesk-desktop"
-description = "Desktop app (egui): pairing, sending files, setting up syncs"
+description = "Desktop window: runs the PC service, approves pairing, lists paired devices and activity"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,4 +11,11 @@ name = "sofadesk-desktop"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+# OpenGL (glow) rather than wgpu: works on more PCs, including older graphics.
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
+gethostname = "1.1.0"
+open = "5.4.5"
 sofadesk-core.workspace = true
+sofadesk-service = { path = "../service" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }

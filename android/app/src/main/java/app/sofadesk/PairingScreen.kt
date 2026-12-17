@@ -32,7 +32,7 @@ fun PairingScreen(model: SofaViewModel) {
         )
         Text(
             "Check that the PC shows the same code, then accept it on the PC " +
-                "(type y in the sofadeskd window).",
+                "(click Accept in the SofaDesk window).",
             textAlign = TextAlign.Center,
         )
         CircularProgressIndicator()
