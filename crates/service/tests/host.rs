@@ -165,3 +165,94 @@ async fn pair_with_prompt_then_input_and_file() {
     session.close().await;
     host.shutdown().await;
 }
+
+/// Starts a PC service on its own ports, without mDNS.
+async fn start_host(
+    dir: &std::path::Path,
+    name: &str,
+    port: u16,
+) -> (Host, UnboundedReceiver<Event>) {
+    let mut node = NodeConfig::listener(dir.into(), name.into(), DeviceKind::Desktop);
+    node.quic_port = 0;
+    node.discovery_port = port;
+    node.mdns = false;
+    let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+    let host = Host::start(
+        HostConfig {
+            node,
+            downloads: dir.join("downloads"),
+            dry_run: true,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    (host, events)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_pc_finds_and_pairs_with_another() {
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a_port, b_port) = (free_udp_port(), free_udp_port());
+    let (a, mut a_events) = start_host(a_dir.path(), "PC A", a_port).await;
+    let (b, mut b_events) = start_host(b_dir.path(), "PC B", b_port).await;
+
+    // A searches at B's address and finds it.
+    a.search(vec![format!("127.0.0.1:{b_port}")]);
+    let found = next(&mut a_events, |e| match e {
+        Event::Found(list) => Some(list),
+        _ => None,
+    })
+    .await;
+    let peer = found
+        .into_iter()
+        .find(|p| p.id == b.id())
+        .expect("B was found");
+    assert_eq!(peer.name.as_deref(), Some("PC B"));
+    assert_eq!(peer.kind, Some(DeviceKind::Desktop));
+    assert!(!peer.paired);
+
+    // A asks; both show the same code; B accepts.
+    a.pair_with(peer.clone());
+    let code = next(&mut a_events, |e| match e {
+        Event::PairingStarted { code, .. } => Some(code),
+        _ => None,
+    })
+    .await;
+    let prompt = next(&mut b_events, |e| match e {
+        Event::PairRequest(p) => Some(p),
+        _ => None,
+    })
+    .await;
+    assert_eq!(prompt.code, code);
+    assert!(prompt.who.starts_with("PC A"));
+    prompt.answer(true);
+    next(&mut a_events, |e| match e {
+        Event::PairedWith { .. } => Some(()),
+        Event::PairingFailed { reason, .. } => panic!("pairing failed: {reason}"),
+        _ => None,
+    })
+    .await;
+    assert!(a.paired().iter().any(|d| d.device_id() == Some(b.id())));
+    assert!(b.paired().iter().any(|d| d.device_id() == Some(a.id())));
+
+    // Both forget; A asks again but cancels: B's question is withdrawn.
+    b.unpair(&a.id()).unwrap();
+    a.unpair(&b.id()).unwrap();
+    a.pair_with(peer);
+    // Keep the question open (dropping it would decline).
+    let _question = next(&mut b_events, |e| match e {
+        Event::PairRequest(p) => Some(p),
+        _ => None,
+    })
+    .await;
+    a.cancel_pairing();
+    next(&mut b_events, |e| match e {
+        Event::PairCancelled { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}

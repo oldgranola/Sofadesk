@@ -12,7 +12,7 @@
 //! - [`Remote`]: a connection to one PC.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,7 +24,7 @@ use sofadesk_core::net::transfer::{
     Offer, Outgoing, SendOutcome, accept_and_receive_with_progress, safe_file_name,
 };
 use sofadesk_core::net::{
-    DEFAULT_DISCOVERY_PORT, FoundVia, MessageSender, NetError, Node, NodeConfig, PeerInfo, Session,
+    FoundVia, MessageSender, NetError, Node, NodeConfig, PeerInfo, Session, parse_target,
 };
 use sofadesk_core::presets::default_buttons;
 use sofadesk_core::shortcut::Shortcut;
@@ -74,6 +74,8 @@ pub struct Device {
     pub paired: bool,
     /// Whether it answered just now (false = only remembered from pairing).
     pub seen: bool,
+    /// A phone or tablet rather than a PC.
+    pub is_phone: bool,
 }
 
 impl Device {
@@ -84,6 +86,7 @@ impl Device {
             addresses: p.addrs.iter().map(|a| a.to_string()).collect(),
             paired: p.paired,
             seen: p.via != FoundVia::PairedList,
+            is_phone: is_phone(p.kind),
         }
     }
 }
@@ -136,6 +139,23 @@ pub fn version() -> String {
     sofadesk_core::VERSION.to_string()
 }
 
+/// Something another device did while this phone is open, for the app to
+/// show. See [`SofaDesk::next_event`].
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum PhoneEvent {
+    /// A device wants to pair. Show `code` and answer with
+    /// [`SofaDesk::answer_pairing`].
+    PairRequest {
+        request_id: u64,
+        name: String,
+        code: String,
+    },
+    /// The device gave up (or left) before an answer: close the question.
+    PairCancelled { request_id: u64 },
+    /// Pairing was accepted on this phone and is saved.
+    Paired { name: String },
+}
+
 /// This phone on the network.
 #[derive(uniffi::Object)]
 pub struct SofaDesk {
@@ -143,40 +163,66 @@ pub struct SofaDesk {
     node: Arc<Node>,
     /// Devices from the last search, to connect to by ID.
     found: Mutex<HashMap<DeviceId, PeerInfo>>,
+    /// Whether other devices can find and pair with this phone.
+    findable: bool,
+    incoming: Arc<Incoming>,
+    events: tokio::sync::Mutex<UnboundedReceiver<PhoneEvent>>,
+    accept_task: Option<JoinHandle<()>>,
 }
+
+/// Pairing questions from other devices, shared with the accept task.
+struct Incoming {
+    next_id: std::sync::atomic::AtomicU64,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+    events: UnboundedSender<PhoneEvent>,
+}
+
+/// How long a pairing question from another device stays open.
+const PAIR_ANSWER_WAIT: Duration = Duration::from_secs(120);
 
 #[uniffi::export]
 impl SofaDesk {
     /// Starts networking. `settings_dir` keeps this phone's identity key and
     /// paired list (use the app's private files folder).
+    ///
+    /// While the app is open the phone can be found by other devices and
+    /// asked to pair (see [`SofaDesk::next_event`]). If the network ports are
+    /// taken, it still works, but only by searching from this phone.
     #[uniffi::constructor]
     pub fn new(settings_dir: String, device_name: String) -> Result<Arc<Self>, SofaError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|e| SofaError::new(format!("could not start: {e}")))?;
         let config =
-            NodeConfig::client(PathBuf::from(settings_dir), device_name, DeviceKind::Phone);
-        let node = runtime.block_on(async {
-            match Node::start(config.clone()).await {
-                Ok(node) => Ok(node),
-                // mDNS can be unavailable on some phones and networks; the
-                // UDP search still works without it.
-                Err(_) => {
-                    Node::start(NodeConfig {
-                        mdns: false,
-                        ..config
-                    })
-                    .await
-                }
-            }
-        })?;
-        Ok(Arc::new(Self {
-            runtime: Arc::new(runtime),
-            node: Arc::new(node),
-            found: Mutex::new(HashMap::new()),
-        }))
+            NodeConfig::listener(PathBuf::from(settings_dir), device_name, DeviceKind::Phone);
+        Self::start(config)
+    }
+
+    /// Whether other devices can find this phone and ask to pair.
+    pub fn is_findable(&self) -> bool {
+        self.findable
+    }
+
+    /// Waits up to `timeout_ms` for something another device did, such as
+    /// asking to pair. Returns `None` if nothing happened.
+    pub fn next_event(&self, timeout_ms: u32) -> Option<PhoneEvent> {
+        self.runtime.block_on(async {
+            let mut events = self.events.lock().await;
+            tokio::time::timeout(Duration::from_millis(u64::from(timeout_ms)), events.recv())
+                .await
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// Answers a [`PhoneEvent::PairRequest`]: `true` pairs, `false` declines.
+    pub fn answer_pairing(&self, request_id: u64, accept: bool) {
+        if let Some(reply) = self
+            .incoming
+            .waiting
+            .lock()
+            .expect("waiting lock")
+            .remove(&request_id)
+        {
+            let _ = reply.send(accept);
+        }
     }
 
     /// This phone's device ID (64 hex characters).
@@ -210,6 +256,7 @@ impl SofaDesk {
                     addresses: d.last_addrs.iter().map(|a| a.to_string()).collect(),
                     paired: true,
                     seen: false,
+                    is_phone: is_phone(d.kind),
                 })
             })
             .collect()
@@ -239,6 +286,73 @@ impl SofaDesk {
 }
 
 impl SofaDesk {
+    /// Starts with these settings (tests use their own ports). Falls back to
+    /// search-only if the ports are taken, and to no mDNS if mDNS fails.
+    pub fn start(config: NodeConfig) -> Result<Arc<Self>, SofaError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| SofaError::new(format!("could not start: {e}")))?;
+        let client = NodeConfig {
+            listen: false,
+            quic_port: 0,
+            ..config.clone()
+        };
+        let mut attempts = vec![config.clone()];
+        if config.mdns {
+            // mDNS can be unavailable on some phones and networks; the UDP
+            // search still works without it.
+            attempts.push(NodeConfig {
+                mdns: false,
+                ..config.clone()
+            });
+        }
+        if config.listen {
+            attempts.push(client.clone());
+            attempts.push(NodeConfig {
+                mdns: false,
+                ..client
+            });
+        }
+        let (node, findable) = runtime.block_on(async {
+            let mut last = None;
+            for attempt in attempts {
+                match Node::start(attempt.clone()).await {
+                    Ok(node) => return Ok((node, attempt.listen)),
+                    Err(e) => last = Some(e),
+                }
+            }
+            Err(last.expect("at least one attempt"))
+        })?;
+        let node = Arc::new(node);
+        let (tx, rx) = unbounded_channel();
+        let incoming = Arc::new(Incoming {
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            waiting: Mutex::new(HashMap::new()),
+            events: tx,
+        });
+        let accept_task = findable.then(|| {
+            let (node, incoming) = (node.clone(), incoming.clone());
+            runtime.spawn(async move {
+                while let Some(result) = node.accept().await {
+                    if let Ok(session) = result {
+                        tokio::spawn(handle_incoming(session, incoming.clone()));
+                    }
+                }
+            })
+        });
+        Ok(Arc::new(Self {
+            runtime: Arc::new(runtime),
+            node,
+            found: Mutex::new(HashMap::new()),
+            findable,
+            incoming,
+            events: tokio::sync::Mutex::new(rx),
+            accept_task,
+        }))
+    }
+
     fn peer(&self, id: DeviceId) -> Result<PeerInfo, SofaError> {
         if let Some(p) = self.found.lock().expect("found lock").get(&id) {
             return Ok(p.clone());
@@ -251,6 +365,92 @@ impl SofaDesk {
             .find(|p| p.id == id)
             .ok_or_else(|| SofaError::new("that device was not found; search again"))
     }
+}
+
+impl Drop for SofaDesk {
+    fn drop(&mut self) {
+        if let Some(task) = &self.accept_task {
+            task.abort();
+        }
+    }
+}
+
+/// A connection another device opened to this phone: answers pings and
+/// pairing requests (the person decides through [`PhoneEvent::PairRequest`]).
+async fn handle_incoming(mut session: Session, incoming: Arc<Incoming>) {
+    let name = session.peer_name().to_string();
+    loop {
+        match session.recv().await {
+            Ok(Some(Message::Ping(n))) => {
+                if session.send(&Message::Pong(n)).await.is_err() {
+                    break;
+                }
+            }
+            Ok(Some(Message::PairRequest)) => {
+                let request_id = incoming
+                    .next_id
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (reply, mut answer) = oneshot::channel();
+                incoming
+                    .waiting
+                    .lock()
+                    .expect("waiting lock")
+                    .insert(request_id, reply);
+                let _ = incoming.events.send(PhoneEvent::PairRequest {
+                    request_id,
+                    name: name.clone(),
+                    code: session.pairing_code(),
+                });
+                // Wait for the person, but notice if the device gives up.
+                let deadline = tokio::time::sleep(PAIR_ANSWER_WAIT);
+                tokio::pin!(deadline);
+                let accepted = loop {
+                    tokio::select! {
+                        a = &mut answer => break a.ok(),
+                        () = &mut deadline => break None,
+                        m = session.recv() => match m {
+                            Ok(Some(Message::Ping(n))) => {
+                                let _ = session.send(&Message::Pong(n)).await;
+                            }
+                            Ok(Some(Message::PairReject { .. })) | Ok(None) | Err(_) => break None,
+                            Ok(Some(_)) => {}
+                        },
+                    }
+                };
+                incoming
+                    .waiting
+                    .lock()
+                    .expect("waiting lock")
+                    .remove(&request_id);
+                match accepted {
+                    Some(true) => {
+                        if session.accept_pairing().await.is_ok() {
+                            let _ = incoming
+                                .events
+                                .send(PhoneEvent::Paired { name: name.clone() });
+                        }
+                    }
+                    Some(false) => {
+                        let _ = session.reject_pairing("declined on the phone").await;
+                    }
+                    None => {
+                        let _ = incoming
+                            .events
+                            .send(PhoneEvent::PairCancelled { request_id });
+                        break;
+                    }
+                }
+            }
+            // Other messages are for later features; unpaired devices get
+            // an error from `recv` and are dropped.
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
+fn is_phone(kind: Option<DeviceKind>) -> bool {
+    matches!(kind, Some(DeviceKind::Phone | DeviceKind::Tablet))
 }
 
 /// Something the PC did, for the app to show. See [`Remote::next_event`].
@@ -723,16 +923,6 @@ fn parse_id(s: &str) -> Result<DeviceId, SofaError> {
 }
 
 /// Accepts `192.168.1.20` (search port assumed) or `192.168.1.20:47021`.
-fn parse_target(s: &str) -> Option<SocketAddr> {
-    let s = s.trim();
-    if let Ok(addr) = s.parse::<SocketAddr>() {
-        return Some(addr);
-    }
-    s.parse::<IpAddr>()
-        .ok()
-        .map(|ip| SocketAddr::new(ip, DEFAULT_DISCOVERY_PORT))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

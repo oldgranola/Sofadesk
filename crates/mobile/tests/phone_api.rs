@@ -7,7 +7,7 @@ use std::time::Duration;
 use sofadesk_core::message::{DeviceKind, InputEvent, Message};
 use sofadesk_core::net::transfer::{Offer, Outgoing, accept_and_receive};
 use sofadesk_core::net::{Node, NodeConfig};
-use sofadesk_mobile::{RemoteEvent, SendProgress, SendResult, SofaDesk};
+use sofadesk_mobile::{PhoneEvent, RemoteEvent, SendProgress, SendResult, SofaDesk};
 
 fn free_udp_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0")
@@ -201,4 +201,75 @@ fn search_pair_send_and_reconnect() {
     remote.disconnect();
     assert!(phone.unpair(pc_id).unwrap());
     assert!(phone.paired().is_empty());
+}
+
+#[test]
+fn a_pc_finds_the_phone_and_pairs_with_it() {
+    let phone_dir = tempfile::tempdir().unwrap();
+    let pc_dir = tempfile::tempdir().unwrap();
+    let port = free_udp_port();
+    let mut config = NodeConfig::listener(
+        phone_dir.path().into(),
+        "Test phone".into(),
+        DeviceKind::Phone,
+    );
+    config.quic_port = 0;
+    config.discovery_port = port;
+    config.mdns = false;
+    let phone = SofaDesk::start(config).unwrap();
+    assert!(phone.is_findable());
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut pc_config =
+        NodeConfig::client(pc_dir.path().into(), "Test PC".into(), DeviceKind::Desktop);
+    pc_config.mdns = false;
+    let pc = rt.block_on(Node::start(pc_config)).unwrap();
+    let found = rt
+        .block_on(pc.find(&format!("127.0.0.1:{port}"), Duration::from_millis(700)))
+        .unwrap();
+    assert_eq!(found.kind, Some(DeviceKind::Phone));
+    assert_eq!(found.id.to_string(), phone.id());
+
+    // The PC asks; the phone shows the same code and accepts.
+    let mut session = rt.block_on(pc.connect(&found)).unwrap();
+    let code = session.pairing_code();
+    let ask = rt.spawn(async move {
+        let ok = session.request_pairing(Duration::from_secs(10)).await;
+        (ok, session)
+    });
+    let Some(PhoneEvent::PairRequest {
+        request_id,
+        name,
+        code: shown,
+    }) = phone.next_event(10_000)
+    else {
+        panic!("expected a pairing question");
+    };
+    assert_eq!(name, "Test PC");
+    assert_eq!(shown, code);
+    phone.answer_pairing(request_id, true);
+    let (ok, session) = rt.block_on(ask).unwrap();
+    assert!(ok.unwrap());
+    assert_eq!(
+        phone.next_event(5_000),
+        Some(PhoneEvent::Paired {
+            name: "Test PC".into()
+        })
+    );
+    assert!(phone.paired().iter().any(|d| d.name == "Test PC"));
+    rt.block_on(session.close());
+
+    // Asked again after forgetting, the PC gives up: the question closes.
+    let pc_id = pc.id().to_string();
+    phone.unpair(pc_id).unwrap();
+    let mut session = rt.block_on(pc.connect(&found)).unwrap();
+    rt.block_on(session.send(&Message::PairRequest)).unwrap();
+    let Some(PhoneEvent::PairRequest { request_id, .. }) = phone.next_event(10_000) else {
+        panic!("expected a pairing question");
+    };
+    rt.block_on(session.close());
+    assert_eq!(
+        phone.next_event(10_000),
+        Some(PhoneEvent::PairCancelled { request_id })
+    );
 }

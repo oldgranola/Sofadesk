@@ -142,6 +142,11 @@ async fn show(event: Event) {
         Event::SendProgress { .. } => {}
         Event::Sent { who, name } => println!("{name} arrived on {who}."),
         Event::NotSent { who, name, reason } => eprintln!("{name} was not sent to {who}: {reason}"),
+        // The terminal service does not search or start pairing itself.
+        Event::Found(_) => {}
+        Event::PairingStarted { who, code } => println!("Pairing with {who}, code {code}."),
+        Event::PairedWith { who } => println!("Paired with {who}."),
+        Event::PairingFailed { who, reason } => eprintln!("Not paired with {who}: {reason}"),
         Event::Problem(message) => eprintln!("{message}"),
     }
 }

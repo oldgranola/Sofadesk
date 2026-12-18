@@ -88,6 +88,19 @@ pub fn pairing_code(a: &DeviceId, b: &DeviceId) -> String {
     format!("{:03} {:03}", n / 1000, n % 1000)
 }
 
+/// Reads an address someone typed, such as `192.168.1.20` or
+/// `192.168.1.20:47021`, as a place to send the "who is there?" question.
+/// Without a port, the default discovery port is used.
+pub fn parse_target(s: &str) -> Option<SocketAddr> {
+    let s = s.trim();
+    if let Ok(addr) = s.parse::<SocketAddr>() {
+        return Some(addr);
+    }
+    s.parse::<IpAddr>()
+        .ok()
+        .map(|ip| SocketAddr::new(ip, DEFAULT_DISCOVERY_PORT))
+}
+
 /// Settings for starting a [`Node`].
 #[derive(Clone, Debug)]
 pub struct NodeConfig {

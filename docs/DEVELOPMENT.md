@@ -90,6 +90,10 @@ same service as `sofadeskd` inside a window, so no terminal is needed:
   connected phone has a **Send files...** button: it opens the desktop's own
   file picker (any folder, mounted drive or network share), and the chosen
   files go to the phone, with a progress bar. The phone asks before accepting.
+- **Find devices** searches the network for other PCs and phones running
+  SofaDesk (type an IP address in the box if one isn't found). **Pair** next
+  to a device shows the 6-digit code here and asks the other device; accept
+  it there. A phone can be found while the SofaDesk app is open on it.
 - **Activity** lists recent events: connections, files received, links opened.
 
 Closing the window stops SofaDesk. Run either the window or `sofadeskd`, not
@@ -200,6 +204,17 @@ so a new one installs over the old one and keeps your pairing.
    code too. If they match, click **Accept** on the PC. (With `sofadeskd` in a
    terminal, type `y` and press Enter instead.)
 4. The remote screen opens. Next time the app connects to that PC by itself.
+
+Pairing works from either side, and between any two devices:
+
+- **From the PC:** in the window, click **Search** under **Find devices**,
+  then **Pair** next to the phone or other PC. With the SofaDesk app open on
+  the phone, it shows "Pair with ...?" and the code: tap **Accept**.
+- **PC to PC:** the same, with SofaDesk open on both PCs; accept in the
+  other PC's window.
+- **Phone to phone:** tap the other phone in the list; accept on that phone.
+  (Phone-to-phone pairing is ready for later features; the remote screen is
+  only for PCs.)
 
 ### Sending from the phone
 

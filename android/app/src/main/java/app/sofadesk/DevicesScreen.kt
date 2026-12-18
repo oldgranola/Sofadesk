@@ -29,18 +29,24 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.sofadesk.core.Device
 
-/** The list of PCs: search, connect, pair, forget. */
+/** The list of PCs and phones: search, connect, pair, forget. */
 @Composable
 fun DevicesScreen(model: SofaViewModel) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SofaDesk", style = MaterialTheme.typography.headlineMedium)
-        Text("Pick your PC. It needs sofadeskd running and the same Wi-Fi.")
+        Text("Pick a PC to control, or a device to pair with. It needs SofaDesk open and the same Wi-Fi.")
+        if (model.findable) {
+            Text(
+                "While SofaDesk is open, other devices can find this phone and ask to pair.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = model.manualAddress,
                 onValueChange = { model.manualAddress = it },
-                label = { Text("PC IP address (optional)") },
+                label = { Text("IP address (optional)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Uri,
@@ -63,6 +69,7 @@ fun DevicesScreen(model: SofaViewModel) {
             }
         }
         model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        model.info?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(model.devices, key = { it.id }) { device ->
@@ -90,7 +97,8 @@ private fun DeviceRow(device: Device, enabled: Boolean, onConnect: () -> Unit, o
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(device.name, style = MaterialTheme.typography.titleMedium)
-                val state = when {
+                val kind = if (device.isPhone) "Phone. " else ""
+                val state = kind + when {
                     device.paired && device.seen -> "Paired, on the network"
                     device.paired -> "Paired (not seen in the last search)"
                     else -> "Not paired yet: tap to pair"

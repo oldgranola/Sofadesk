@@ -15,6 +15,7 @@ import app.sofadesk.core.Device
 import app.sofadesk.core.Remote
 import app.sofadesk.core.SofaDesk
 import app.sofadesk.core.buttons as defaultButtons
+import app.sofadesk.core.PhoneEvent
 import app.sofadesk.core.RemoteEvent
 import app.sofadesk.core.SendProgress
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Another device asking to pair with this phone, waiting for an answer. */
+data class PairQuestion(val requestId: ULong, val name: String, val code: String)
 
 /** A file the PC wants to send, waiting for the person's answer. */
 data class IncomingOffer(val transferId: ULong, val name: String, val size: ULong)
@@ -64,6 +68,18 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** A message for the person, such as an error. */
     var status by mutableStateOf<String?>(null)
+    /** Good news for the person, such as "Paired with ...". */
+    var info by mutableStateOf<String?>(null)
+    /** Another device asking to pair, shown as a popup on any screen. */
+    var pairQuestion by mutableStateOf<PairQuestion?>(null)
+        private set
+    private val questionQueue = ArrayDeque<PairQuestion>()
+    /** Whether other devices can find this phone while the app is open. */
+    var findable by mutableStateOf(false)
+        private set
+    /** The device being paired with is a phone (pairing only, no remote). */
+    private var pairingPhone = false
+    private var multicastLock: WifiManager.MulticastLock? = null
     var pcName by mutableStateOf("")
         private set
     var pairingCode by mutableStateOf("")
@@ -83,6 +99,17 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 status = "Could not start: ${it.message}"
                 return@launch
             }
+            findable = withContext(rust) { core!!.isFindable() }
+            if (findable) {
+                // Android drops multicast (mDNS) packets unless an app holds this
+                // lock; holding it while the app is open lets others find the phone.
+                val wifi = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                multicastLock = wifi.createMulticastLock("sofadesk-findable").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+            startPhoneEvents(core!!)
             devices = withContext(rust) { core!!.paired() }
             val last = Core.lastDevice(app)
             if (last != null && devices.any { it.id == last }) connect(last) else search()
@@ -109,8 +136,8 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 devices = withContext(rust) { core.search(3u, extra) }
                 if (devices.isEmpty()) {
-                    status = "No PCs found. Check that sofadeskd is running on the PC and " +
-                        "both are on the same Wi-Fi, or type the PC's IP address."
+                    status = "Nothing found. Check that SofaDesk is open on the other device " +
+                        "and both are on the same Wi-Fi, or type its IP address."
                 }
             } finally {
                 lock.release()
@@ -122,8 +149,15 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
     /** Connects to a device; asks to pair first if needed. */
     fun connect(deviceId: String) {
         val core = core ?: return
-        busy = true
+        val isPhone = devices.firstOrNull { it.id == deviceId }?.isPhone == true
         status = null
+        info = null
+        if (isPhone && devices.any { it.id == deviceId && it.paired }) {
+            info = "Already paired. The remote works with PCs; more phone-to-phone features come later."
+            return
+        }
+        pairingPhone = isPhone
+        busy = true
         viewModelScope.launch {
             val result = withContext(rust) {
                 runCatching {
@@ -138,10 +172,13 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
             result.onFailure { status = "Could not connect: ${it.message}" }
             val (name, paired, code) = result.getOrNull() ?: return@launch
             pcName = name
-            Core.setLastDevice(getApplication(), deviceId)
+            if (!isPhone) Core.setLastDevice(getApplication(), deviceId)
             this@SofaViewModel.deviceId = deviceId
             alwaysAccept = alwaysAccepts(deviceId)
-            if (paired) {
+            if (paired && isPhone) {
+                showDevices()
+                info = "Paired with $name."
+            } else if (paired) {
                 screen = Screen.Remote
                 remote?.let { startListening(it) }
             } else {
@@ -161,17 +198,67 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 screen = Screen.Devices
             }
             when (accepted.getOrNull()) {
-                true -> {
+                true -> if (pairingPhone) {
+                    showDevices()
+                    info = "Paired with $pcName."
+                } else {
                     screen = Screen.Remote
                     startListening(r)
                 }
                 false -> {
-                    status = "The PC said no to pairing."
+                    status = "$pcName said no to pairing."
                     screen = Screen.Devices
                 }
                 null -> {}
             }
         }
+    }
+
+    /** Listens for other devices asking to pair, while the app is open. */
+    private fun startPhoneEvents(core: SofaDesk) {
+        viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val event = runCatching { core.nextEvent(1000u) }.getOrNull() ?: continue
+                withContext(Dispatchers.Main) { onPhoneEvent(event) }
+            }
+        }
+    }
+
+    private fun onPhoneEvent(event: PhoneEvent) {
+        when (event) {
+            is PhoneEvent.PairRequest -> {
+                val q = PairQuestion(event.requestId, event.name, event.code)
+                if (pairQuestion == null) pairQuestion = q else questionQueue.addLast(q)
+            }
+            is PhoneEvent.PairCancelled -> {
+                questionQueue.removeAll { it.requestId == event.requestId }
+                if (pairQuestion?.requestId == event.requestId) {
+                    info = "${pairQuestion?.name} stopped asking to pair."
+                    pairQuestion = questionQueue.removeFirstOrNull()
+                }
+            }
+            is PhoneEvent.Paired -> {
+                info = "Paired with ${event.name}."
+                val core = core ?: return
+                viewModelScope.launch {
+                    val paired = withContext(rust) { core.paired() }
+                    // Mark it paired in the list (or add it) without a new search.
+                    val known = devices.map { d ->
+                        paired.firstOrNull { it.id == d.id }?.let { d.copy(paired = true) } ?: d
+                    }
+                    devices = known + paired.filter { p -> known.none { it.id == p.id } }
+                }
+            }
+        }
+    }
+
+    /** The person answered "Pair with ...?". */
+    fun answerPairQuestion(accept: Boolean) {
+        val q = pairQuestion ?: return
+        pairQuestion = questionQueue.removeFirstOrNull()
+        val core = core ?: return
+        if (!accept) info = "Declined pairing with ${q.name}."
+        viewModelScope.launch(rust) { runCatching { core.answerPairing(q.requestId, accept) } }
     }
 
     /** Leaves the remote screen and shows the device list. */
@@ -415,6 +502,7 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        multicastLock?.let { runCatching { it.release() } }
         val r = remote
         remote = null
         // The core itself stays: it is shared by the whole app.

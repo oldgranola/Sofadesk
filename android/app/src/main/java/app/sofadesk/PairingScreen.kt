@@ -31,8 +31,8 @@ fun PairingScreen(model: SofaViewModel) {
             fontFamily = FontFamily.Monospace,
         )
         Text(
-            "Check that the PC shows the same code, then accept it on the PC " +
-                "(click Accept in the SofaDesk window).",
+            "Check that ${model.pcName} shows the same code, then accept it there " +
+                "(Accept in its SofaDesk window or app).",
             textAlign = TextAlign.Center,
         )
         CircularProgressIndicator()

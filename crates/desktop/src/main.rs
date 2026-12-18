@@ -18,7 +18,9 @@ use eframe::egui;
 use sofadesk_core::identity::{self, DeviceId};
 use sofadesk_core::message::DeviceKind;
 use sofadesk_core::net::transfer;
-use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig};
+use sofadesk_core::net::{
+    DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, FoundVia, NodeConfig, PeerInfo,
+};
 use sofadesk_service::{Event, Host, HostConfig, PairPrompt, human_size, is_wayland};
 
 /// How many activity lines to keep.
@@ -95,6 +97,13 @@ struct App {
     picking: bool,
     /// The file being sent now: (name, device, fraction sent).
     sending: Option<(String, String, f32)>,
+    /// Devices from the last search (None before the first one).
+    found: Option<Vec<PeerInfo>>,
+    searching: bool,
+    /// An IP address typed into the search box.
+    address: String,
+    /// Pairing started from this PC: who, and the code once connected.
+    outgoing: Option<(String, Option<String>)>,
     ctx: egui::Context,
 }
 
@@ -112,6 +121,10 @@ impl App {
             picked_rx,
             picking: false,
             sending: None,
+            found: None,
+            searching: false,
+            address: String::new(),
+            outgoing: None,
             ctx: ctx.clone(),
             runtime,
             host: None,
@@ -223,6 +236,20 @@ impl App {
                     self.sending = None;
                     self.note(format!("{name} was not sent to {who}: {reason}"), true);
                 }
+                Event::Found(list) => {
+                    self.searching = false;
+                    self.found = Some(list);
+                }
+                Event::PairingStarted { who, code } => self.outgoing = Some((who, Some(code))),
+                Event::PairedWith { who } => {
+                    self.outgoing = None;
+                    self.note(format!("Paired with {who}"), false);
+                    self.search();
+                }
+                Event::PairingFailed { who, reason } => {
+                    self.outgoing = None;
+                    self.note(format!("Not paired with {who}: {reason}"), true);
+                }
                 Event::Problem(message) => self.note(message, true),
             }
         }
@@ -235,6 +262,131 @@ impl App {
                 let _runtime = self.runtime.enter();
                 host.send_files(session_id, files);
             }
+        }
+    }
+
+    /// Starts a search; results arrive as [`Event::Found`].
+    fn search(&mut self) {
+        let Some(host) = &self.host else { return };
+        let _runtime = self.runtime.enter();
+        let address = self.address.trim().to_string();
+        host.search(if address.is_empty() {
+            Vec::new()
+        } else {
+            vec![address]
+        });
+        self.searching = true;
+    }
+
+    /// "Find devices": search the network and pair with what is found.
+    fn find_devices(&mut self, ui: &mut egui::Ui) {
+        if self.host.is_none() {
+            return;
+        }
+        ui.heading("Find devices");
+        let mut search = false;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.searching, egui::Button::new("Search"))
+                .clicked()
+            {
+                search = true;
+            }
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.address)
+                    .hint_text("IP address (optional)")
+                    .desired_width(160.0),
+            );
+            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                search = true;
+            }
+            if self.searching {
+                ui.spinner();
+                ui.label("Searching...");
+            }
+        });
+        if search && !self.searching {
+            self.search();
+        }
+        let mut pair = None;
+        match &self.found {
+            None => {
+                ui.label("Search for PCs and phones running SofaDesk on this network.");
+            }
+            Some(list) => {
+                let seen: Vec<&PeerInfo> = list
+                    .iter()
+                    .filter(|p| p.via != FoundVia::PairedList)
+                    .collect();
+                if seen.is_empty() && !self.searching {
+                    ui.label(
+                        "Nothing found. Check that SofaDesk is open on the other device and \
+                         that it is on the same network, or type its IP address.",
+                    );
+                }
+                for peer in seen {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(peer.label()).strong());
+                        ui.label(kind_label(peer.kind));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if peer.paired {
+                                ui.label("paired");
+                            } else if ui
+                                .add_enabled(self.outgoing.is_none(), egui::Button::new("Pair"))
+                                .clicked()
+                            {
+                                pair = Some(peer.clone());
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        if let Some(peer) = pair
+            && let Some(host) = &self.host
+        {
+            let _runtime = self.runtime.enter();
+            self.outgoing = Some((peer.label(), None));
+            host.pair_with(peer);
+        }
+    }
+
+    /// The popup while pairing started from this PC waits for the other device.
+    fn outgoing_popup(&mut self, ctx: &egui::Context) {
+        let Some((who, code)) = self.outgoing.clone() else {
+            return;
+        };
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("sofadesk-outgoing")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading(format!("Pairing with {who}"));
+            match &code {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Connecting...");
+                    });
+                }
+                Some(code) => {
+                    ui.label("Accept on the other device if it shows this code:");
+                    ui.label(egui::RichText::new(code).size(40.0).monospace().strong());
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Waiting for an answer...");
+                    });
+                }
+            }
+            ui.add_space(8.0);
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+        });
+        if cancel {
+            if let Some(host) = &self.host {
+                host.cancel_pairing();
+            }
+            self.outgoing = None;
+            self.note(format!("Cancelled pairing with {who}"), false);
         }
     }
 
@@ -263,7 +415,7 @@ impl App {
         match (&self.host, &self.start_error) {
             (Some(host), _) => {
                 ui.label(format!(
-                    "Running as \u{201c}{}\u{201d} ({}). Phones on this Wi-Fi can find this PC.",
+                    "Running as \u{201c}{}\u{201d} ({}). Other devices on this network can find this PC.",
                     host.name(),
                     host.id().short()
                 ));
@@ -300,7 +452,9 @@ impl App {
         ui.heading("Paired devices");
         let paired = host.paired();
         if paired.is_empty() {
-            ui.label("None yet. Open SofaDesk on your phone and tap this PC to pair.");
+            ui.label(
+                "None yet. Use Find devices below, or open SofaDesk on your phone and tap this PC.",
+            );
         }
         let connected = host.connected();
         let mut forget = None;
@@ -379,7 +533,7 @@ impl App {
             ui.heading("Pairing request");
             ui.label(format!("{} wants to pair with this PC.", prompt.who));
             ui.add_space(8.0);
-            ui.label("Check that the phone shows this code:");
+            ui.label("Check that the other device shows this code:");
             ui.label(
                 egui::RichText::new(&prompt.code)
                     .size(40.0)
@@ -445,9 +599,12 @@ impl eframe::App for App {
             ui.separator();
             self.devices(ui);
             ui.separator();
+            self.find_devices(ui);
+            ui.separator();
             self.activity_list(ui);
         });
         self.pairing_popup(&ctx);
+        self.outgoing_popup(&ctx);
         self.forget_popup(&ctx);
         // Keep "2 min ago" labels fresh.
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
@@ -496,6 +653,17 @@ async fn start(args: Args, ui_tx: mpsc::Sender<Event>, ctx: egui::Context) -> Re
         }
     });
     Ok(host)
+}
+
+/// "PC", "phone" and so on, for the device list.
+fn kind_label(kind: Option<DeviceKind>) -> &'static str {
+    match kind {
+        Some(DeviceKind::Desktop) => "PC",
+        Some(DeviceKind::Laptop) => "laptop",
+        Some(DeviceKind::Phone) => "phone",
+        Some(DeviceKind::Tablet) => "tablet",
+        None => "",
+    }
 }
 
 /// "just now", "5 min ago", "2 h ago".

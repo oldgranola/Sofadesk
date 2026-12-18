@@ -10,19 +10,28 @@ pub mod input;
 pub mod magnifier;
 pub mod windows_magnifier;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use input::{Action, EnigoOutput, NoOutput, Output, Planner, PrintOutput};
 use iroh::endpoint::Connection;
 use sofadesk_core::identity::DeviceId;
 use sofadesk_core::message::{InputEvent, MagnifierAction, Message};
 use sofadesk_core::net::transfer::{self, Offer, Outgoing, SendOutcome};
-use sofadesk_core::net::{MessageSender, NetError, Node, NodeConfig, Session};
+use sofadesk_core::net::{
+    MessageSender, NetError, Node, NodeConfig, PeerInfo, Session, parse_target,
+};
 use sofadesk_core::presets;
 use sofadesk_core::shortcut::Shortcut;
 use sofadesk_core::trust::PairedDevice;
 use tokio::sync::{Mutex, mpsc::UnboundedSender, oneshot};
+
+/// How long [`Host::search`] listens for answers.
+pub const SEARCH_TIME: Duration = Duration::from_secs(3);
+/// How long [`Host::pair_with`] waits for the other device's person.
+pub const PAIR_WAIT: Duration = Duration::from_secs(120);
 
 /// Settings for the service.
 #[derive(Clone, Debug)]
@@ -100,6 +109,22 @@ pub enum Event {
         who: String,
         description: String,
     },
+    /// Results of [`Host::search`]: devices on the network and paired ones.
+    Found(Vec<PeerInfo>),
+    /// [`Host::pair_with`] reached the device: show `code` until it answers.
+    PairingStarted {
+        who: String,
+        code: String,
+    },
+    /// The other device accepted pairing started here.
+    PairedWith {
+        who: String,
+    },
+    /// Pairing started here did not happen (declined, no answer, or an error).
+    PairingFailed {
+        who: String,
+        reason: String,
+    },
     Problem(String),
 }
 
@@ -144,6 +169,8 @@ pub struct Host {
     downloads: PathBuf,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
+    /// Pairing started from this PC, if any.
+    pairing: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Host {
@@ -200,6 +227,7 @@ impl Host {
             downloads: config.downloads,
             shared,
             task,
+            pairing: std::sync::Mutex::new(None),
         })
     }
 
@@ -331,8 +359,85 @@ impl Host {
         });
     }
 
+    /// Searches the network for a few seconds; results arrive as
+    /// [`Event::Found`]. `addresses` are extra places to ask, such as an IP
+    /// address the person typed. Must be called inside the tokio runtime.
+    pub fn search(&self, addresses: Vec<String>) {
+        let node = self.node.clone();
+        let events = self.shared.events.clone();
+        let targets: Vec<SocketAddr> = addresses.iter().filter_map(|a| parse_target(a)).collect();
+        tokio::spawn(async move {
+            let found = node.discover(SEARCH_TIME, &targets).await;
+            let _ = events.send(Event::Found(found));
+        });
+    }
+
+    /// Asks a device found by [`Host::search`] to pair. Reports
+    /// [`Event::PairingStarted`] with the code to show, then
+    /// [`Event::PairedWith`] or [`Event::PairingFailed`]. Only one at a time;
+    /// a new one cancels the last. Must be called inside the tokio runtime.
+    pub fn pair_with(&self, peer: PeerInfo) {
+        let node = self.node.clone();
+        let events = self.shared.events.clone();
+        let task = tokio::spawn(async move {
+            let who = peer.label();
+            let send = |e: Event| {
+                let _ = events.send(e);
+            };
+            let mut session = match node.connect(&peer).await {
+                Ok(s) => s,
+                Err(e) => {
+                    send(Event::PairingFailed {
+                        who,
+                        reason: format!("could not reach it ({e})"),
+                    });
+                    return;
+                }
+            };
+            let who = format!("{} ({})", session.peer_name(), session.peer_id().short());
+            if session.is_paired() {
+                session.close().await;
+                send(Event::PairedWith { who });
+                return;
+            }
+            send(Event::PairingStarted {
+                who: who.clone(),
+                code: session.pairing_code(),
+            });
+            let result = session.request_pairing(PAIR_WAIT).await;
+            session.close().await;
+            send(match result {
+                Ok(true) => Event::PairedWith { who },
+                Ok(false) => Event::PairingFailed {
+                    who,
+                    reason: "it declined".into(),
+                },
+                Err(NetError::Timeout) => Event::PairingFailed {
+                    who,
+                    reason: "nobody answered on it in time".into(),
+                },
+                Err(e) => Event::PairingFailed {
+                    who,
+                    reason: e.to_string(),
+                },
+            });
+        });
+        if let Some(old) = self.pairing.lock().expect("pairing lock").replace(task) {
+            old.abort();
+        }
+    }
+
+    /// Stops pairing started with [`Host::pair_with`]; the other device's
+    /// question closes.
+    pub fn cancel_pairing(&self) {
+        if let Some(task) = self.pairing.lock().expect("pairing lock").take() {
+            task.abort();
+        }
+    }
+
     /// Stops accepting connections and closes networking.
     pub async fn shutdown(self) {
+        self.cancel_pairing();
         self.task.abort();
         let _ = self.task.await;
         if let Ok(node) = Arc::try_unwrap(self.node) {
@@ -484,7 +589,24 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
                     code: session.pairing_code(),
                     reply,
                 }));
-                let accepted = answer.await.unwrap_or(false);
+                // Meanwhile, notice if the other device gives up or leaves.
+                let mut answer = answer;
+                let accepted = loop {
+                    tokio::select! {
+                        a = &mut answer => break Some(a.unwrap_or(false)),
+                        m = session.recv() => match m {
+                            Ok(Some(Message::Ping(n))) => {
+                                let _ = session.send(&Message::Pong(n)).await;
+                            }
+                            Ok(Some(Message::PairReject { .. })) | Ok(None) | Err(_) => break None,
+                            Ok(Some(_)) => {}
+                        },
+                    }
+                };
+                let Some(accepted) = accepted else {
+                    send(Event::PairCancelled { who: who.clone() });
+                    break;
+                };
                 let result = if accepted {
                     session
                         .accept_pairing()
