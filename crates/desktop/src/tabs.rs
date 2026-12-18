@@ -163,6 +163,8 @@ impl App {
                 if let Some(host) = &self.host {
                     let _runtime = self.runtime.enter();
                     self.target = Some(peer.id);
+                    self.reconnect = Some(peer.clone());
+                    self.retried = false;
                     host.connect_to(peer);
                 }
             }

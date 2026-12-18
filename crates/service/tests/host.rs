@@ -268,6 +268,41 @@ async fn one_pc_finds_and_pairs_with_another() {
         "{seen:?}"
     );
 
+    // Searching (what the Devices tab does) keeps the connection on both sides.
+    a.search(vec![format!("127.0.0.1:{b_port}")]);
+    b.search(vec![format!("127.0.0.1:{a_port}")]);
+    for events in [&mut a_events, &mut b_events] {
+        next(events, |e| match e {
+            Event::Found(_) => Some(()),
+            Event::Disconnected { who, .. } => panic!("{who} disconnected during a search"),
+            _ => None,
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        a.connected()
+            .iter()
+            .any(|c| c.device_id == b.id() && c.paired)
+    );
+    assert!(
+        b.connected()
+            .iter()
+            .any(|c| c.device_id == a.id() && c.paired)
+    );
+    while let Ok(e) = a_events.try_recv() {
+        assert!(
+            !matches!(e, Event::Disconnected { .. }),
+            "A saw a disconnect"
+        );
+    }
+    while let Ok(e) = b_events.try_recv() {
+        assert!(
+            !matches!(e, Event::Disconnected { .. }),
+            "B saw a disconnect"
+        );
+    }
+
     // Both forget; A asks again but cancels: B's question is withdrawn.
     b.unpair(&a.id()).unwrap();
     a.unpair(&b.id()).unwrap();

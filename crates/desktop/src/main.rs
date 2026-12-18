@@ -113,6 +113,11 @@ struct App {
     note_text: String,
     /// Files sent and received, for the Send tab.
     transfers: VecDeque<Line>,
+    /// The paired device last connected with Connect, to reconnect once if
+    /// the link drops by itself.
+    reconnect: Option<PeerInfo>,
+    /// A reconnect was already tried since the last good connection.
+    retried: bool,
     ctx: egui::Context,
 }
 
@@ -139,6 +144,8 @@ impl App {
             typing: String::new(),
             note_text: String::new(),
             transfers: VecDeque::new(),
+            reconnect: None,
+            retried: false,
             ctx: ctx.clone(),
             runtime,
             host: None,
@@ -198,12 +205,22 @@ impl App {
                         false,
                     );
                     self.connected.push(who);
+                    if let (Some(peer), Some(host)) = (&self.reconnect, &self.host)
+                        && host
+                            .connected()
+                            .iter()
+                            .any(|c| c.device_id == peer.id && c.paired)
+                    {
+                        // A good connection again: a later drop may retry once more.
+                        self.retried = false;
+                    }
                 }
-                Event::Disconnected { who } => {
+                Event::Disconnected { who, id } => {
                     if let Some(i) = self.connected.iter().position(|w| *w == who) {
                         self.connected.remove(i);
                     }
                     self.note(format!("{who} disconnected"), false);
+                    self.reconnect_once(id, &who);
                 }
                 Event::PairRequest(prompt) => {
                     self.note(format!("{} asked to pair", prompt.who), false);
@@ -288,6 +305,47 @@ impl App {
                 let _runtime = self.runtime.enter();
                 host.send_files(session_id, files);
             }
+        }
+    }
+
+    /// If a link started here with Connect dropped by itself, tries once to
+    /// connect again.
+    fn reconnect_once(&mut self, id: DeviceId, who: &str) {
+        let Some(host) = &self.host else { return };
+        let Some(peer) = self.reconnect.clone().filter(|p| p.id == id) else {
+            return;
+        };
+        let still_connected = host.connected().iter().any(|c| c.device_id == id);
+        let still_paired = host.paired().iter().any(|d| d.device_id() == Some(id));
+        if self.retried || still_connected || !still_paired {
+            return;
+        }
+        self.retried = true;
+        {
+            let _runtime = self.runtime.enter();
+            host.connect_to(peer);
+        }
+        self.note(format!("Reconnecting to {who}..."), false);
+    }
+
+    /// One line under the tabs naming the connected devices, on every tab.
+    fn connected_line(&self, ui: &mut egui::Ui) {
+        let Some(host) = &self.host else { return };
+        let names: Vec<String> = host
+            .connected()
+            .into_iter()
+            .filter(|c| c.paired)
+            .map(|c| c.who)
+            .collect();
+        if names.is_empty() {
+            ui.label(egui::RichText::new("Not connected to any device").weak());
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("\u{25cf}").color(egui::Color32::from_rgb(40, 160, 70)),
+                );
+                ui.label(egui::RichText::new(format!("Connected: {}", names.join(", "))).strong());
+            });
         }
     }
 
@@ -477,6 +535,7 @@ impl eframe::App for App {
             if self.host.is_some() {
                 ui.add_space(4.0);
                 self.tab_bar(ui);
+                self.connected_line(ui);
                 ui.separator();
                 match self.tab {
                     tabs::Tab::Devices => self.devices_tab(ui),

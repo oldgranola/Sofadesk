@@ -116,7 +116,7 @@ async fn show(event: Event) {
                 if paired { "" } else { " (not paired)" }
             )
         }
-        Event::Disconnected { who } => println!("{who} disconnected."),
+        Event::Disconnected { who, .. } => println!("{who} disconnected."),
         Event::PairRequest(prompt) => {
             println!();
             println!("{} wants to pair.", prompt.who);

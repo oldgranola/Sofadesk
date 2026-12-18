@@ -52,6 +52,8 @@ pub enum Event {
     },
     Disconnected {
         who: String,
+        /// Which device, for reconnecting.
+        id: DeviceId,
     },
     /// A device wants to pair; answer with [`PairPrompt::answer`].
     PairRequest(PairPrompt),
@@ -650,6 +652,7 @@ fn press(shortcut: Shortcut, output: &mut dyn Output, events: &UnboundedSender<E
 /// Handles one connected device.
 async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
     let who = format!("{} ({})", session.peer_name(), session.peer_id().short());
+    let session_id_device = session.peer_id();
     let send = |e: Event| {
         let _ = shared.events.send(e);
     };
@@ -785,7 +788,10 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
         .lock()
         .expect("peers lock")
         .retain(|p| p.info.session_id != session_id);
-    send(Event::Disconnected { who });
+    send(Event::Disconnected {
+        who,
+        id: session_id_device,
+    });
 }
 
 /// A size such as "3.2 MB".
