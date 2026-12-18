@@ -5,17 +5,22 @@
 //! with the 6-digit code, lists paired devices (with Forget) and recent
 //! activity. Closing the window stops the service.
 
+// No black console window behind the SofaDesk window on Windows (release builds).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
+
+mod tabs;
 
 use clap::Parser;
 use eframe::egui;
 use sofadesk_core::identity::{self, DeviceId};
 use sofadesk_core::message::DeviceKind;
 use sofadesk_core::net::transfer;
-use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig};
+use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig, PeerInfo};
 use sofadesk_service::{Event, Host, HostConfig, PairPrompt, human_size, is_wayland};
 
 /// How many activity lines to keep.
@@ -92,6 +97,27 @@ struct App {
     picking: bool,
     /// The file being sent now: (name, device, fraction sent).
     sending: Option<(String, String, f32)>,
+    /// Devices from the last search (None before the first one).
+    found: Option<Vec<PeerInfo>>,
+    searching: bool,
+    /// An IP address typed into the search box.
+    address: String,
+    /// Pairing started from this PC: who, and the code once connected.
+    outgoing: Option<(String, Option<String>)>,
+    tab: tabs::Tab,
+    /// The device the Remote and Send tabs use.
+    target: Option<DeviceId>,
+    /// The Remote tab's typing box.
+    typing: String,
+    /// The Send tab's text box.
+    note_text: String,
+    /// Files sent and received, for the Send tab.
+    transfers: VecDeque<Line>,
+    /// The paired device last connected with Connect, to reconnect once if
+    /// the link drops by itself.
+    reconnect: Option<PeerInfo>,
+    /// A reconnect was already tried since the last good connection.
+    retried: bool,
     ctx: egui::Context,
 }
 
@@ -109,6 +135,17 @@ impl App {
             picked_rx,
             picking: false,
             sending: None,
+            found: None,
+            searching: false,
+            address: String::new(),
+            outgoing: None,
+            tab: tabs::Tab::default(),
+            target: None,
+            typing: String::new(),
+            note_text: String::new(),
+            transfers: VecDeque::new(),
+            reconnect: None,
+            retried: false,
             ctx: ctx.clone(),
             runtime,
             host: None,
@@ -134,6 +171,18 @@ impl App {
         app
     }
 
+    /// Adds a line to the Send tab's list (and to Activity).
+    fn transfer(&mut self, text: impl Into<String>, problem: bool) {
+        let text = text.into();
+        self.transfers.push_front(Line {
+            at: Instant::now(),
+            text: text.clone(),
+            problem,
+        });
+        self.transfers.truncate(ACTIVITY_LINES);
+        self.note(text, problem);
+    }
+
     fn note(&mut self, text: impl Into<String>, problem: bool) {
         self.activity.push_front(Line {
             at: Instant::now(),
@@ -156,12 +205,22 @@ impl App {
                         false,
                     );
                     self.connected.push(who);
+                    if let (Some(peer), Some(host)) = (&self.reconnect, &self.host)
+                        && host
+                            .connected()
+                            .iter()
+                            .any(|c| c.device_id == peer.id && c.paired)
+                    {
+                        // A good connection again: a later drop may retry once more.
+                        self.retried = false;
+                    }
                 }
-                Event::Disconnected { who } => {
+                Event::Disconnected { who, id } => {
                     if let Some(i) = self.connected.iter().position(|w| *w == who) {
                         self.connected.remove(i);
                     }
                     self.note(format!("{who} disconnected"), false);
+                    self.reconnect_once(id, &who);
                 }
                 Event::PairRequest(prompt) => {
                     self.note(format!("{} asked to pair", prompt.who), false);
@@ -180,13 +239,13 @@ impl App {
                 ),
                 Event::Saved { who, path } => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    self.note(
-                        format!("Saved {} from {who}", name.unwrap_or_default()),
+                    self.transfer(
+                        format!("Received {} from {who}", name.unwrap_or_default()),
                         false,
                     );
                 }
                 Event::NotSaved { who, error } => {
-                    self.note(format!("A file from {who} was not saved: {error}"), true)
+                    self.transfer(format!("A file from {who} was not saved: {error}"), true)
                 }
                 Event::Opened { who, url } => self.note(format!("{who} opened {url}"), false),
                 Event::DryRunInput { description, .. } => {
@@ -214,11 +273,25 @@ impl App {
                 }
                 Event::Sent { who, name } => {
                     self.sending = None;
-                    self.note(format!("{name} arrived on {who}"), false);
+                    self.transfer(format!("Sent {name} to {who}"), false);
                 }
                 Event::NotSent { who, name, reason } => {
                     self.sending = None;
-                    self.note(format!("{name} was not sent to {who}: {reason}"), true);
+                    self.transfer(format!("{name} was not sent to {who}: {reason}"), true);
+                }
+                Event::Found(list) => {
+                    self.searching = false;
+                    self.found = Some(list);
+                }
+                Event::PairingStarted { who, code } => self.outgoing = Some((who, Some(code))),
+                Event::PairedWith { who } => {
+                    self.outgoing = None;
+                    self.note(format!("Paired with {who}"), false);
+                    self.search();
+                }
+                Event::PairingFailed { who, reason } => {
+                    self.outgoing = None;
+                    self.note(format!("Not paired with {who}: {reason}"), true);
                 }
                 Event::Problem(message) => self.note(message, true),
             }
@@ -232,6 +305,99 @@ impl App {
                 let _runtime = self.runtime.enter();
                 host.send_files(session_id, files);
             }
+        }
+    }
+
+    /// If a link started here with Connect dropped by itself, tries once to
+    /// connect again.
+    fn reconnect_once(&mut self, id: DeviceId, who: &str) {
+        let Some(host) = &self.host else { return };
+        let Some(peer) = self.reconnect.clone().filter(|p| p.id == id) else {
+            return;
+        };
+        let still_connected = host.connected().iter().any(|c| c.device_id == id);
+        let still_paired = host.paired().iter().any(|d| d.device_id() == Some(id));
+        if self.retried || still_connected || !still_paired {
+            return;
+        }
+        self.retried = true;
+        {
+            let _runtime = self.runtime.enter();
+            host.connect_to(peer);
+        }
+        self.note(format!("Reconnecting to {who}..."), false);
+    }
+
+    /// One line under the tabs naming the connected devices, on every tab.
+    fn connected_line(&self, ui: &mut egui::Ui) {
+        let Some(host) = &self.host else { return };
+        let names: Vec<String> = host
+            .connected()
+            .into_iter()
+            .filter(|c| c.paired)
+            .map(|c| c.who)
+            .collect();
+        if names.is_empty() {
+            ui.label(egui::RichText::new("Not connected to any device").weak());
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("\u{25cf}").color(egui::Color32::from_rgb(40, 160, 70)),
+                );
+                ui.label(egui::RichText::new(format!("Connected: {}", names.join(", "))).strong());
+            });
+        }
+    }
+
+    /// Starts a search; results arrive as [`Event::Found`].
+    fn search(&mut self) {
+        let Some(host) = &self.host else { return };
+        let _runtime = self.runtime.enter();
+        let address = self.address.trim().to_string();
+        host.search(if address.is_empty() {
+            Vec::new()
+        } else {
+            vec![address]
+        });
+        self.searching = true;
+    }
+
+    /// The popup while pairing started from this PC waits for the other device.
+    fn outgoing_popup(&mut self, ctx: &egui::Context) {
+        let Some((who, code)) = self.outgoing.clone() else {
+            return;
+        };
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("sofadesk-outgoing")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading(format!("Pairing with {who}"));
+            match &code {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Connecting...");
+                    });
+                }
+                Some(code) => {
+                    ui.label("Accept on the other device if it shows this code:");
+                    ui.label(egui::RichText::new(code).size(40.0).monospace().strong());
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Waiting for an answer...");
+                    });
+                }
+            }
+            ui.add_space(8.0);
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+        });
+        if cancel {
+            if let Some(host) = &self.host {
+                host.cancel_pairing();
+            }
+            self.outgoing = None;
+            self.note(format!("Cancelled pairing with {who}"), false);
         }
     }
 
@@ -260,7 +426,7 @@ impl App {
         match (&self.host, &self.start_error) {
             (Some(host), _) => {
                 ui.label(format!(
-                    "Running as \u{201c}{}\u{201d} ({}). Phones on this Wi-Fi can find this PC.",
+                    "Running as \u{201c}{}\u{201d} ({}). Other devices on this network can find this PC.",
                     host.name(),
                     host.id().short()
                 ));
@@ -292,79 +458,6 @@ impl App {
         }
     }
 
-    fn devices(&mut self, ui: &mut egui::Ui) {
-        let Some(host) = &self.host else { return };
-        ui.heading("Paired devices");
-        let paired = host.paired();
-        if paired.is_empty() {
-            ui.label("None yet. Open SofaDesk on your phone and tap this PC to pair.");
-        }
-        let connected = host.connected();
-        let mut forget = None;
-        let mut send_to = None;
-        for device in &paired {
-            let Some(id) = device.device_id() else {
-                continue;
-            };
-            let link = connected.iter().find(|c| c.device_id == id && c.paired);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&device.name).strong());
-                ui.label(if link.is_some() {
-                    "connected"
-                } else {
-                    "not connected"
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Forget").clicked() {
-                        forget = Some((id, device.name.clone()));
-                    }
-                    if let Some(link) = link {
-                        let busy = self.picking || self.sending.is_some();
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Send files..."))
-                            .on_hover_text("Choose files on this PC to send to the phone")
-                            .clicked()
-                        {
-                            send_to = Some((link.session_id, device.name.clone()));
-                        }
-                    }
-                });
-            });
-        }
-        if !paired.is_empty() && connected.iter().all(|c| !c.paired) {
-            ui.label("To send files to a phone, open SofaDesk on it so it connects.");
-        }
-        if let Some((name, who, fraction)) = &self.sending {
-            ui.label(format!("Sending {name} to {who}"));
-            ui.add(egui::ProgressBar::new(*fraction).show_percentage());
-        }
-        if forget.is_some() {
-            self.confirm_forget = forget;
-        }
-        if let Some((session_id, name)) = send_to {
-            self.pick_files(session_id, &name);
-        }
-    }
-
-    fn activity_list(&self, ui: &mut egui::Ui) {
-        ui.heading("Activity");
-        if self.activity.is_empty() {
-            ui.label("Nothing yet.");
-        }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for line in &self.activity {
-                    let text = format!("{}  {}", ago(line.at), line.text);
-                    if line.problem {
-                        ui.colored_label(ui.visuals().error_fg_color, text);
-                    } else {
-                        ui.label(text);
-                    }
-                }
-            });
-    }
-
     /// The pairing popup for the oldest waiting request.
     fn pairing_popup(&mut self, ctx: &egui::Context) {
         let Some(prompt) = self.prompts.front() else {
@@ -376,7 +469,7 @@ impl App {
             ui.heading("Pairing request");
             ui.label(format!("{} wants to pair with this PC.", prompt.who));
             ui.add_space(8.0);
-            ui.label("Check that the phone shows this code:");
+            ui.label("Check that the other device shows this code:");
             ui.label(
                 egui::RichText::new(&prompt.code)
                     .size(40.0)
@@ -439,12 +532,21 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
-            ui.separator();
-            self.devices(ui);
-            ui.separator();
-            self.activity_list(ui);
+            if self.host.is_some() {
+                ui.add_space(4.0);
+                self.tab_bar(ui);
+                self.connected_line(ui);
+                ui.separator();
+                match self.tab {
+                    tabs::Tab::Devices => self.devices_tab(ui),
+                    tabs::Tab::Remote => self.remote_tab(ui),
+                    tabs::Tab::Send => self.send_tab(ui),
+                    tabs::Tab::Activity => self.activity_tab(ui),
+                }
+            }
         });
         self.pairing_popup(&ctx);
+        self.outgoing_popup(&ctx);
         self.forget_popup(&ctx);
         // Keep "2 min ago" labels fresh.
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
@@ -493,6 +595,17 @@ async fn start(args: Args, ui_tx: mpsc::Sender<Event>, ctx: egui::Context) -> Re
         }
     });
     Ok(host)
+}
+
+/// "PC", "phone" and so on, for the device list.
+fn kind_label(kind: Option<DeviceKind>) -> &'static str {
+    match kind {
+        Some(DeviceKind::Desktop) => "PC",
+        Some(DeviceKind::Laptop) => "laptop",
+        Some(DeviceKind::Phone) => "phone",
+        Some(DeviceKind::Tablet) => "tablet",
+        None => "",
+    }
 }
 
 /// "just now", "5 min ago", "2 h ago".

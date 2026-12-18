@@ -33,6 +33,12 @@ class MainActivity : ComponentActivity() {
                         }
                         Screen.Remote -> ConnectedScreen(model)
                     }
+                    model.pairQuestion?.let { q ->
+                        PairQuestionDialog(
+                            q,
+                            onAnswer = { model.answerPairQuestion(it) },
+                        )
+                    }
                 }
             }
         }

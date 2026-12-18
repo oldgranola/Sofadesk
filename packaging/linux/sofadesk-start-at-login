@@ -1,0 +1,31 @@
+#!/bin/sh
+# Turn "start SofaDesk at login" on or off for the current user.
+# Usage: sofadesk-start-at-login on | off | status
+set -e
+
+MENU_ENTRY=/usr/share/applications/sofadesk.desktop
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+AUTOSTART_ENTRY="$AUTOSTART_DIR/sofadesk.desktop"
+
+case "$1" in
+  on)
+    mkdir -p "$AUTOSTART_DIR"
+    cp "$MENU_ENTRY" "$AUTOSTART_ENTRY"
+    echo "SofaDesk will start when you log in."
+    ;;
+  off)
+    rm -f "$AUTOSTART_ENTRY"
+    echo "SofaDesk will no longer start when you log in."
+    ;;
+  status)
+    if [ -f "$AUTOSTART_ENTRY" ]; then
+      echo "Start at login: on"
+    else
+      echo "Start at login: off"
+    fi
+    ;;
+  *)
+    echo "Usage: sofadesk-start-at-login on | off | status" >&2
+    exit 2
+    ;;
+esac

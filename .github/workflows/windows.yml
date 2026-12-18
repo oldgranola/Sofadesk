@@ -1,0 +1,48 @@
+# Windows: lint and test on Windows, then build the Windows zip.
+# Runs on every pull request and every change to main; the zip is attached
+# to the run as "sofadesk-windows".
+# To pause or restart, see docs/DEVELOPMENT.md ("Pausing automatic tests").
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Test and build on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --all
+      - name: Build
+        run: cargo build --release -p sofadesk-desktop -p sofadesk-service -p sofadesk-cli
+      - name: Put the files together
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force sofadesk-windows | Out-Null
+          Copy-Item target/release/sofadesk-desktop.exe, target/release/sofadeskd.exe, target/release/sofadesk.exe sofadesk-windows/
+          Copy-Item packaging/windows/README.txt sofadesk-windows/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sofadesk-windows
+          path: sofadesk-windows
+          retention-days: 30

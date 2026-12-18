@@ -7,8 +7,9 @@
 //! shortcut or script. Lens turns the magnifier on and off; zoom in and out
 //! change how much it magnifies (also while it is off, ready for next time).
 //!
-//! Other desktops (and Windows, for now) get the old keyboard shortcuts
-//! instead; see [`sofadesk_core::presets::magnifier_fallback`].
+//! Other Linux desktops get the old keyboard shortcuts instead; see
+//! [`sofadesk_core::presets::magnifier_fallback`]. Windows has its own
+//! module, [`crate::windows_magnifier`].
 
 use std::process::Command;
 

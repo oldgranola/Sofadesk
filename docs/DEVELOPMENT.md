@@ -74,22 +74,34 @@ is needed.
   Alt+Super+- for zoom).
 
 An old Alt+Super+8 custom shortcut from the KDE Connect setup does no harm
-but is no longer needed. Windows and Wayland support come later.
+but is no longer needed. On Windows, see "SofaDesk on Windows" below.
+Wayland support comes later.
 
 ## The desktop window
 
 `sofadesk-desktop` is the easiest way to run SofaDesk on the PC. It runs the
 same service as `sofadeskd` inside a window, so no terminal is needed:
 
-- It shows this PC's name and where received files go, with an **Open
-  downloads folder** button.
-- Pairing requests appear as a popup with the 6-digit code and **Accept** /
-  **Decline** buttons.
-- **Paired devices** lists your phones, with **Forget** (asks first). A
-  connected phone has a **Send files...** button: it opens the desktop's own
-  file picker (any folder, mounted drive or network share), and the chosen
-  files go to the phone, with a progress bar. The phone asks before accepting.
-- **Activity** lists recent events: connections, files received, links opened.
+- The top shows this PC's name and where received files go, with an **Open
+  downloads folder** button. Below it are four tabs, like the phone app:
+- **Devices:** paired and nearby devices in one list. **Search** looks for
+  PCs and phones running SofaDesk (type an IP address if one isn't found).
+  Each row has the buttons that fit: **Pair** (shows the 6-digit code here
+  and asks the other device), **Connect** (to a paired PC), **Remote** and
+  **Send** (once connected), and **Forget** (asks first). A phone can be
+  found while the SofaDesk app is open on it, and connects by itself when
+  the app is open.
+- **Remote:** controls another connected PC: the phone's buttons (Back,
+  Forward, Esc, F11, Lens, zoom, tab buttons...), a touchpad area (drag to
+  move, click, right-click, mouse wheel to scroll) and a typing box (a web
+  link opens in that PC's browser instead).
+- **Send:** choose a connected device, then **Send files...** (the desktop's
+  own file picker: any folder, mounted drive or network share), **Send
+  text** (arrives as a text file) or **Open link** (PCs only). Below is a
+  list of what was sent and received.
+- **Activity:** everything that happened, newest first.
+- Pairing requests from other devices appear as a popup with the code and
+  **Accept** / **Decline**, whatever tab is showing.
 
 Closing the window stops SofaDesk. Run either the window or `sofadeskd`, not
 both: they use the same network ports.
@@ -122,6 +134,37 @@ To stop starting it at login:
 ```
 rm ~/.config/autostart/sofadesk.desktop
 ```
+
+## SofaDesk on Windows
+
+Windows 11 is the target; Windows 10 works too. GitHub builds a Windows zip
+for every pull request (the "Windows" workflow, `.github/workflows/windows.yml`),
+after running the lint and tests on Windows.
+
+1. Open the pull request > **Checks** > **Windows** > **Summary**, and
+   download **sofadesk-windows** under Artifacts.
+2. Unzip it anywhere, for example into `Documents\SofaDesk`.
+3. Double-click `sofadesk-desktop.exe`. The first time:
+   - "Windows protected your PC": click **More info**, then **Run anyway**
+     (test builds are not signed yet).
+   - Windows Firewall asks about network access: allow **Private networks**,
+     or the phone can't find the PC.
+4. Pair the phone as on Linux. Received files go to `Downloads\SofaDesk`.
+
+**Lens and zoom on Windows** use Windows' built-in Magnifier, with no
+AutoHotkey or PowerToys:
+
+- **Lens** opens Magnifier, or closes it if it is open (Windows+Esc).
+- **Zoom in / Zoom out** while Magnifier is open press Windows+Plus /
+  Windows+Minus. While it is closed they change the zoom it opens with
+  (Magnifier's own setting), so zoom never opens the lens by itself.
+- Magnifier's full-screen view follows the mouse pointer, including when the
+  phone moves it. Its step size is Magnifier's own setting (Settings >
+  Accessibility > Magnifier > Zoom increment).
+
+To start SofaDesk at sign-in: Windows+R, type `shell:startup`, Enter, and put
+a shortcut to `sofadesk-desktop.exe` in that folder. The zip's `README.txt`
+repeats these steps.
 
 ## The Android app
 
@@ -168,6 +211,17 @@ so a new one installs over the old one and keeps your pairing.
    code too. If they match, click **Accept** on the PC. (With `sofadeskd` in a
    terminal, type `y` and press Enter instead.)
 4. The remote screen opens. Next time the app connects to that PC by itself.
+
+Pairing works from either side, and between any two devices:
+
+- **From the PC:** in the window, open the **Devices** tab and click **Search**,
+  then **Pair** next to the phone or other PC. With the SofaDesk app open on
+  the phone, it shows "Pair with ...?" and the code: tap **Accept**.
+- **PC to PC:** the same, with SofaDesk open on both PCs; accept in the
+  other PC's window.
+- **Phone to phone:** tap the other phone in the list; accept on that phone.
+  (Phone-to-phone pairing is ready for later features; the remote screen is
+  only for PCs.)
 
 ### Sending from the phone
 
@@ -227,6 +281,9 @@ request and every change to `main`: formatting check, lint, then tests. The
 "Android APK" workflow (`.github/workflows/android.yml`) builds the phone app
 alongside it; pause or restart it the same way, using the name `"Android APK"`
 (for example `gh workflow disable "Android APK" -R oldgranola/sofadesk`).
+The "Windows" workflow (`.github/workflows/windows.yml`) tests on Windows and
+builds the Windows zip; pause or restart it the same way with the name
+`Windows`.
 
 ### Pausing automatic tests
 

@@ -127,7 +127,8 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         shared = item
         viewModelScope.launch {
             val paired = withContext(Core.thread) {
-                runCatching { Core.get(getApplication()).paired() }
+                // Only PCs can receive for now.
+                runCatching { Core.get(getApplication()).paired().filter { !it.isPhone } }
             }.getOrElse {
                 finish("Could not start: ${it.message}", false)
                 return@launch

@@ -5,10 +5,13 @@ shared Rust core, packaged by `crates/mobile` and called through UniFFI.
 
 Phase 1 focus: remote web browser control.
 
-- **Devices screen:** finds PCs running `sofadeskd` on the same Wi-Fi (mDNS
-  plus a UDP search; you can also type an IP address), connects, and forgets
-  paired PCs.
-- **Pairing screen:** shows the 6-digit code to compare with the PC.
+- **Devices screen:** finds PCs and phones running SofaDesk on the same Wi-Fi
+  (mDNS plus a UDP search; you can also type an IP address), connects, and
+  forgets paired devices. Tapping a phone pairs with it.
+- **Pairing screen:** shows the 6-digit code to compare with the other device.
+- **Being found:** while the app is open, other devices can find the phone
+  and ask to pair; a "Pair with ...?" popup shows the code with Accept /
+  Decline.
 - **Remote screen:**
   - Buttons modeled on the Remote input screen of the KDE Connect fork (Back,
     Forward, Esc, F11, Zoom out, Zoom in, Lens) plus browser buttons (new tab,
