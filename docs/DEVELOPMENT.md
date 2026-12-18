@@ -66,7 +66,10 @@ same service as `sofadeskd` inside a window, so no terminal is needed:
   downloads folder** button.
 - Pairing requests appear as a popup with the 6-digit code and **Accept** /
   **Decline** buttons.
-- **Paired devices** lists your phones, with **Forget** (asks first).
+- **Paired devices** lists your phones, with **Forget** (asks first). A
+  connected phone has a **Send files...** button: it opens the desktop's own
+  file picker (any folder, mounted drive or network share), and the chosen
+  files go to the phone, with a progress bar. The phone asks before accepting.
 - **Activity** lists recent events: connections, files received, links opened.
 
 Closing the window stops SofaDesk. Run either the window or `sofadeskd`, not
@@ -158,6 +161,14 @@ In SofaDesk, open the **Send** tab (next to **Remote**):
 
 The build number is at the bottom of the Send tab and the devices screen,
 such as "SofaDesk 0.1.0 (build 12)"; it goes up with every GitHub build.
+
+### Receiving files from the PC
+
+While SofaDesk is open and connected on the phone, the PC window's **Send
+files...** button can send files to it. The phone asks **Accept** or
+**Decline** for each file (tick **Always accept from this PC** to stop
+asking; **Ask again** on the Send tab undoes that). Accepted files are saved
+in the phone's **Downloads/SofaDesk** folder, visible in the Files app.
 
 SofaDesk is also in Android's Share menu, as **SofaDesk: send to PC**, for
 apps that have a Share button:

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use sofadesk_core::message::{DeviceKind, InputEvent, Message};
-use sofadesk_core::net::transfer::SendOutcome;
+use sofadesk_core::net::transfer::{Offer, SendOutcome, accept_and_receive};
 use sofadesk_core::net::{Node, NodeConfig};
 use sofadesk_service::{Event, Host, HostConfig};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -123,6 +123,40 @@ async fn pair_with_prompt_then_input_and_file() {
     })
     .await;
     assert_eq!(std::fs::read(path).unwrap(), b"hello from the phone");
+
+    // The PC sends a file to the phone; the phone accepts it.
+    let connected = host.connected();
+    assert_eq!(connected.len(), 1);
+    assert!(connected[0].paired);
+    let pc_file = pc_dir.path().join("from pc.pdf");
+    std::fs::write(&pc_file, vec![7u8; 400_000]).unwrap();
+    host.send_files(connected[0].session_id, vec![pc_file]);
+    let offer = match tokio::time::timeout(Duration::from_secs(10), session.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Some(m) => Offer::from_message(&m).expect("a file offer"),
+        None => panic!("closed"),
+    };
+    assert_eq!(offer.name, "from pc.pdf");
+    let phone_downloads = tempfile::tempdir().unwrap();
+    let saved = accept_and_receive(
+        session.sender(),
+        session.connection(),
+        offer,
+        phone_downloads.path().into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(saved).unwrap(), vec![7u8; 400_000]);
+    let name = next(&mut events, |e| match e {
+        Event::Sent { name, .. } => Some(name),
+        Event::NotSent { reason, .. } => panic!("not sent: {reason}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(name, "from pc.pdf");
 
     // Forget the phone.
     let phone_id = phone.id();

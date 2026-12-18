@@ -136,6 +136,12 @@ async fn show(event: Event) {
         Event::NotSaved { who, error } => eprintln!("A file from {who} was not saved: {error}"),
         Event::Opened { who, url } => println!("{who} opened {url}"),
         Event::DryRunInput { description, .. } => println!("  would do: {description}"),
+        Event::Sending { who, name, size } => {
+            println!("Sending \"{name}\" ({}) to {who}...", human_size(size))
+        }
+        Event::SendProgress { .. } => {}
+        Event::Sent { who, name } => println!("{name} arrived on {who}."),
+        Event::NotSent { who, name, reason } => eprintln!("{name} was not sent to {who}: {reason}"),
         Event::Problem(message) => eprintln!("{message}"),
     }
 }

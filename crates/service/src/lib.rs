@@ -12,10 +12,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 use input::{EnigoOutput, NoOutput, Output, Planner, PrintOutput};
+use iroh::endpoint::Connection;
 use sofadesk_core::identity::DeviceId;
 use sofadesk_core::message::{InputEvent, Message};
-use sofadesk_core::net::transfer::{self, Offer};
-use sofadesk_core::net::{NetError, Node, NodeConfig, Session};
+use sofadesk_core::net::transfer::{self, Offer, Outgoing, SendOutcome};
+use sofadesk_core::net::{MessageSender, NetError, Node, NodeConfig, Session};
 use sofadesk_core::trust::PairedDevice;
 use tokio::sync::{Mutex, mpsc::UnboundedSender, oneshot};
 
@@ -68,6 +69,28 @@ pub enum Event {
         who: String,
         url: String,
     },
+    /// Sending a file to a device (started from [`Host::send_files`]).
+    Sending {
+        who: String,
+        name: String,
+        size: u64,
+    },
+    /// Progress of a file being sent, at most a few times a second.
+    SendProgress {
+        who: String,
+        name: String,
+        sent: u64,
+        total: u64,
+    },
+    Sent {
+        who: String,
+        name: String,
+    },
+    NotSent {
+        who: String,
+        name: String,
+        reason: String,
+    },
     /// Dry run: input that would have been performed.
     DryRunInput {
         who: String,
@@ -92,10 +115,30 @@ impl PairPrompt {
     }
 }
 
+/// A device connected right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connected {
+    /// Identifies this connection, for [`Host::send_files`].
+    pub session_id: u64,
+    pub device_id: DeviceId,
+    /// Name and short ID, such as `Pixel 8 (91e3-fc7a)`.
+    pub who: String,
+    pub paired: bool,
+}
+
+/// What the service keeps about each connection, to send files on it.
+struct Peer {
+    info: Connected,
+    sender: MessageSender,
+    conn: Connection,
+    outgoing: Outgoing,
+}
+
 /// The running service.
 pub struct Host {
     node: Arc<Node>,
     downloads: PathBuf,
+    shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -126,8 +169,10 @@ impl Host {
             dry_run: config.dry_run,
             downloads: config.downloads.clone(),
             prompt_lock: Mutex::new(()),
+            peers: std::sync::Mutex::new(Vec::new()),
         });
         let task = {
+            let shared = shared.clone();
             let node = node.clone();
             tokio::spawn(async move {
                 let mut next_id = 0u64;
@@ -149,6 +194,7 @@ impl Host {
         Ok(Self {
             node,
             downloads: config.downloads,
+            shared,
             task,
         })
     }
@@ -176,6 +222,111 @@ impl Host {
         self.node.unpair(id)
     }
 
+    /// The devices connected right now.
+    pub fn connected(&self) -> Vec<Connected> {
+        let paired = self.node.paired();
+        self.shared
+            .peers
+            .lock()
+            .expect("peers lock")
+            .iter()
+            .map(|p| {
+                let mut info = p.info.clone();
+                info.paired = paired.iter().any(|d| d.device_id() == Some(info.device_id));
+                info
+            })
+            .collect()
+    }
+
+    /// Sends files, one after another, to a connected paired device. Returns
+    /// at once; progress and results arrive as events. Must be called inside
+    /// the tokio runtime.
+    pub fn send_files(&self, session_id: u64, files: Vec<PathBuf>) {
+        let shared = self.shared.clone();
+        let peer = shared
+            .peers
+            .lock()
+            .expect("peers lock")
+            .iter()
+            .find(|p| p.info.session_id == session_id)
+            .map(|p| {
+                (
+                    p.info.clone(),
+                    p.sender.clone(),
+                    p.conn.clone(),
+                    p.outgoing.clone(),
+                )
+            });
+        let Some((info, sender, conn, outgoing)) = peer else {
+            let _ = shared
+                .events
+                .send(Event::Problem("that device is no longer connected".into()));
+            return;
+        };
+        if !self
+            .node
+            .paired()
+            .iter()
+            .any(|d| d.device_id() == Some(info.device_id))
+        {
+            let _ = shared.events.send(Event::Problem(format!(
+                "{} is not paired, so files cannot be sent to it",
+                info.who
+            )));
+            return;
+        }
+        tokio::spawn(async move {
+            let send = |e: Event| {
+                let _ = shared.events.send(e);
+            };
+            for path in files {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                send(Event::Sending {
+                    who: info.who.clone(),
+                    name: name.clone(),
+                    size,
+                });
+                let mut last = std::time::Instant::now();
+                let result = outgoing
+                    .send_file(&sender, &conn, &path, |sent, total| {
+                        if last.elapsed().as_millis() >= 250 || sent == total {
+                            last = std::time::Instant::now();
+                            send(Event::SendProgress {
+                                who: info.who.clone(),
+                                name: name.clone(),
+                                sent,
+                                total,
+                            });
+                        }
+                    })
+                    .await;
+                let who = info.who.clone();
+                send(match result {
+                    Ok(SendOutcome::Delivered) => Event::Sent { who, name },
+                    Ok(SendOutcome::Rejected(reason)) => Event::NotSent {
+                        who,
+                        name,
+                        reason: format!("declined ({reason})"),
+                    },
+                    Ok(SendOutcome::Damaged) => Event::NotSent {
+                        who,
+                        name,
+                        reason: "it arrived damaged".into(),
+                    },
+                    Err(e) => Event::NotSent {
+                        who,
+                        name,
+                        reason: e.to_string(),
+                    },
+                });
+            }
+        });
+    }
+
     /// Stops accepting connections and closes networking.
     pub async fn shutdown(self) {
         self.task.abort();
@@ -193,6 +344,8 @@ struct Shared {
     downloads: PathBuf,
     /// One pairing question at a time.
     prompt_lock: Mutex<()>,
+    /// Devices connected right now.
+    peers: std::sync::Mutex<Vec<Peer>>,
 }
 
 /// A job for the input thread.
@@ -250,8 +403,26 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
         who: who.clone(),
         paired: session.is_paired(),
     });
+    let outgoing = Outgoing::default();
+    shared.peers.lock().expect("peers lock").push(Peer {
+        info: Connected {
+            session_id,
+            device_id: session.peer_id(),
+            who: who.clone(),
+            paired: session.is_paired(),
+        },
+        sender: session.sender(),
+        conn: session.connection(),
+        outgoing: outgoing.clone(),
+    });
     loop {
-        match session.recv().await {
+        let message = session.recv().await;
+        if let Ok(Some(m)) = &message
+            && outgoing.route(m)
+        {
+            continue;
+        }
+        match message {
             Ok(Some(Message::PairRequest)) => {
                 let _guard = shared.prompt_lock.lock().await;
                 let (reply, answer) = oneshot::channel();
@@ -337,6 +508,11 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
         }
     }
     let _ = shared.jobs.send(Job::Release(session_id));
+    shared
+        .peers
+        .lock()
+        .expect("peers lock")
+        .retain(|p| p.info.session_id != session_id);
     send(Event::Disconnected { who });
 }
 

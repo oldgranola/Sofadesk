@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use sofadesk_core::message::{DeviceKind, InputEvent, Message};
-use sofadesk_core::net::transfer::{Offer, accept_and_receive};
+use sofadesk_core::net::transfer::{Offer, Outgoing, accept_and_receive};
 use sofadesk_core::net::{Node, NodeConfig};
-use sofadesk_mobile::{SendProgress, SendResult, SofaDesk};
+use sofadesk_mobile::{RemoteEvent, SendProgress, SendResult, SofaDesk};
 
 fn free_udp_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0")
@@ -41,8 +41,15 @@ fn start_pc(
                 let input_tx = input_tx.clone();
                 let downloads = downloads.clone();
                 tokio::spawn(async move {
+                    let outgoing = Outgoing::default();
                     loop {
-                        match session.recv().await {
+                        let message = session.recv().await;
+                        if let Ok(Some(m)) = &message
+                            && outgoing.route(m)
+                        {
+                            continue;
+                        }
+                        match message {
                             Ok(Some(Message::PairRequest)) => {
                                 session.accept_pairing().await.unwrap()
                             }
@@ -50,6 +57,15 @@ fn start_pc(
                                 session.send(&Message::Pong(n)).await.unwrap()
                             }
                             Ok(Some(Message::Input(event))) => {
+                                if event == InputEvent::Text("send me a file".into()) {
+                                    let (o, sender, conn) =
+                                        (outgoing.clone(), session.sender(), session.connection());
+                                    let file = downloads.join("for the phone.txt");
+                                    std::fs::write(&file, b"hello phone").unwrap();
+                                    tokio::spawn(async move {
+                                        o.send_file(&sender, &conn, &file, |_, _| {}).await
+                                    });
+                                }
                                 let bye = event == InputEvent::Text("bye".into());
                                 let _ = input_tx.send(event);
                                 if bye {
@@ -153,6 +169,34 @@ fn search_pair_send_and_reconnect() {
     assert_eq!(*progress.lock().unwrap(), (300_000, 300_000));
     let received = downloads.path().join("Shared photo.jpg");
     assert_eq!(std::fs::read(received).unwrap(), data);
+
+    // The PC sends a file; the phone hears about it and accepts it.
+    remote.type_text("send me a file".into()).unwrap();
+    assert_eq!(next(&input), InputEvent::Text("send me a file".into()));
+    // (The earlier "bye" left a Disconnected event in the queue first.)
+    let event = std::iter::from_fn(|| remote.next_event(10_000))
+        .find(|e| *e != RemoteEvent::Disconnected)
+        .expect("an offer");
+    let RemoteEvent::FileOffered {
+        transfer_id,
+        name,
+        size,
+    } = event
+    else {
+        panic!("expected a file offer, got {event:?}");
+    };
+    assert_eq!((name.as_str(), size), ("for the phone.txt", 11));
+    let phone_downloads = tempfile::tempdir().unwrap();
+    let progress = Arc::new(Mutex::new((0u64, 0u64)));
+    let saved = remote
+        .accept_file(
+            transfer_id,
+            phone_downloads.path().to_string_lossy().into_owned(),
+            Box::new(Recorder(progress.clone())),
+        )
+        .unwrap();
+    assert_eq!(std::fs::read(saved).unwrap(), b"hello phone");
+    assert_eq!(*progress.lock().unwrap(), (11, 11));
 
     remote.disconnect();
     assert!(phone.unpair(pc_id).unwrap());

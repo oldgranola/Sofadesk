@@ -21,6 +21,9 @@ Phase 1 focus: remote web browser control.
 
 - **Send tab:** next to the Remote tab. Pick files to send to the PC, or
   send a link (opens in the PC's browser) or a note. Shows the build number.
+- **Files from the PC:** while connected, the app listens for files the PC
+  sends, asks Accept / Decline (or always accepts from that PC if chosen), and
+  saves them in Downloads/SofaDesk.
 - **Share menu:** SofaDesk is in Android's Share menu. A shared link opens
   in the PC's browser; files are sent to the PC's downloads folder; other
   text is saved there as a `.txt` file.
