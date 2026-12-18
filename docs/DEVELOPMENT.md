@@ -25,7 +25,8 @@ This makes three programs in `target/release/`:
 - `sofadeskd`: the same PC service in a terminal. Run it on the PC to be controlled. It asks you
   to approve pairing, then lets paired devices move the mouse, press keys,
   type and open links, and saves files they send in `~/Downloads/SofaDesk`
-  (change with `--downloads <folder>`). Add `--dry-run` to print input
+  (or the folders chosen on the window's Settings tab; `--downloads <folder>`
+  overrides the main one). Add `--dry-run` to print input
   instead of doing it.
 - `sofadesk`: the command-line tool. Main commands:
 
@@ -83,7 +84,8 @@ Wayland support comes later.
 same service as `sofadeskd` inside a window, so no terminal is needed:
 
 - The top shows this PC's name and where received files go, with an **Open
-  downloads folder** button. Below it are four tabs, like the phone app:
+  downloads folder** button. Below it are the tabs, and a "Connected: ..."
+  line that names the connected devices on every tab:
 - **Devices:** paired and nearby devices in one list. **Search** looks for
   PCs and phones running SofaDesk (type an IP address if one isn't found).
   Each row has the buttons that fit: **Pair** (shows the 6-digit code here
@@ -100,6 +102,13 @@ same service as `sofadeskd` inside a window, so no terminal is needed:
   text** (arrives as a text file) or **Open link** (PCs only). Below is a
   list of what was sent and received.
 - **Activity:** everything that happened, newest first.
+- **Settings:** where received files are saved: the main folder, an optional
+  **Sort by type** (pictures, videos, music and documents each to their own
+  folder; anything else to the main folder) and an optional **Separate
+  folder for each device**. Changes apply to the next file and are kept in
+  `save-folders.json` in the settings folder (`sofadeskd` uses it too).
+- If a PC you connected to with **Connect** drops by itself, the window
+  reconnects once.
 - Pairing requests from other devices appear as a popup with the code and
   **Accept** / **Decline**, whatever tab is showing.
 

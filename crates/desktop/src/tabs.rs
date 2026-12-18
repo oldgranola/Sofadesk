@@ -1,11 +1,11 @@
-//! The window's tabs: Devices, Remote, Send and Activity.
+//! The window's tabs: Devices, Remote, Send, Activity and Settings.
 
 use eframe::egui;
 use sofadesk_core::identity::DeviceId;
 use sofadesk_core::message::{ButtonAction, DeviceKind, InputEvent, MouseButton};
 use sofadesk_core::net::{FoundVia, PeerInfo};
 use sofadesk_core::presets::default_buttons;
-use sofadesk_service::Connected;
+use sofadesk_service::{Connected, SaveRules};
 
 use crate::{App, ago, kind_label};
 
@@ -17,6 +17,39 @@ pub enum Tab {
     Remote,
     Send,
     Activity,
+    Settings,
+}
+
+/// Which save folder the folder picker is choosing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveSlot {
+    Main,
+    Pictures,
+    Videos,
+    Music,
+    Documents,
+}
+
+impl SaveSlot {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "Received files",
+            Self::Pictures => "Pictures",
+            Self::Videos => "Videos",
+            Self::Music => "Music",
+            Self::Documents => "Documents",
+        }
+    }
+
+    fn folder(self, rules: &mut SaveRules) -> &mut std::path::PathBuf {
+        match self {
+            Self::Main => &mut rules.folder,
+            Self::Pictures => &mut rules.pictures,
+            Self::Videos => &mut rules.videos,
+            Self::Music => &mut rules.music,
+            Self::Documents => &mut rules.documents,
+        }
+    }
 }
 
 /// How far the pointer moves per point dragged on the touchpad.
@@ -33,6 +66,7 @@ impl App {
                 (Tab::Remote, "Remote"),
                 (Tab::Send, "Send"),
                 (Tab::Activity, "Activity"),
+                (Tab::Settings, "Settings"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, egui::RichText::new(label).size(16.0));
             }
@@ -429,6 +463,141 @@ enum DeviceAction {
     Open(DeviceId, Tab),
     Connect(PeerInfo),
     Pair(PeerInfo),
+}
+
+impl App {
+    /// Settings: where received files are saved.
+    pub(crate) fn settings_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(host) = &self.host else { return };
+        let mut rules = host.save_rules();
+        let before = rules.clone();
+        let mut choose = None;
+
+        ui.heading("Received files");
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                folder_row(ui, SaveSlot::Main, &rules.folder, self.picking, &mut choose);
+                ui.label(
+                    egui::RichText::new("Files go here unless a rule below sends them elsewhere.")
+                        .weak(),
+                );
+                ui.add_space(8.0);
+
+                ui.checkbox(&mut rules.sort_by_type, "Sort by type")
+                    .on_hover_text(
+                        "Put pictures, videos, music and documents in their own folders",
+                    );
+                if rules.sort_by_type {
+                    ui.indent("by-type", |ui| {
+                        for slot in [
+                            SaveSlot::Pictures,
+                            SaveSlot::Videos,
+                            SaveSlot::Music,
+                            SaveSlot::Documents,
+                        ] {
+                            let folder = slot.folder(&mut rules).clone();
+                            folder_row(ui, slot, &folder, self.picking, &mut choose);
+                        }
+                        ui.label(
+                            egui::RichText::new("Anything else goes to the Received files folder.")
+                                .weak(),
+                        );
+                    });
+                }
+                ui.add_space(8.0);
+
+                ui.checkbox(&mut rules.per_device, "Separate folder for each device")
+                    .on_hover_text("Adds a folder named after the device that sent the file");
+                ui.add_space(12.0);
+
+                ui.label(egui::RichText::new("Examples").strong());
+                for (file, what) in [("photo.jpg", "A photo"), ("notes.pdf", "A PDF")] {
+                    ui.label(format!(
+                        "{what} from Pixel 8 goes to {}",
+                        rules.folder_for(file, "Pixel 8").display()
+                    ));
+                }
+            });
+
+        if rules != before {
+            self.apply_save_rules(rules);
+        }
+        if let Some(slot) = choose {
+            self.pick_folder(slot);
+        }
+    }
+
+    /// Uses new save rules from now on and keeps them for next time.
+    pub(crate) fn apply_save_rules(&mut self, rules: SaveRules) {
+        let Some(host) = &self.host else { return };
+        host.set_save_rules(rules.clone());
+        if let Some(dir) = &self.settings_dir
+            && let Err(e) = rules.save(dir)
+        {
+            self.note(format!("Could not save the folder settings: {e}"), true);
+        }
+    }
+
+    /// A folder chosen in the picker for one of the save folders.
+    pub(crate) fn set_save_folder(&mut self, slot: SaveSlot, folder: std::path::PathBuf) {
+        let Some(host) = &self.host else { return };
+        let mut rules = host.save_rules();
+        *slot.folder(&mut rules) = folder.clone();
+        self.apply_save_rules(rules);
+        self.note(
+            format!("{} now go to {}", slot.label(), folder.display()),
+            false,
+        );
+    }
+
+    /// Opens the desktop's folder picker on its own thread.
+    fn pick_folder(&mut self, slot: SaveSlot) {
+        if self.picking {
+            return;
+        }
+        let Some(host) = &self.host else { return };
+        let mut rules = host.save_rules();
+        let start = slot.folder(&mut rules).clone();
+        self.picking = true;
+        let tx = self.folder_tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let mut dialog =
+                rfd::FileDialog::new().set_title(format!("Folder for {}", slot.label()));
+            // Start in the current folder, or the nearest one that exists.
+            if let Some(existing) = start.ancestors().find(|p| p.is_dir()) {
+                dialog = dialog.set_directory(existing);
+            }
+            let _ = tx.send((slot, dialog.pick_folder()));
+            ctx.request_repaint();
+        });
+    }
+}
+
+/// "Pictures: /home/john/Pictures/SofaDesk  [Change...] [Open]"
+fn folder_row(
+    ui: &mut egui::Ui,
+    slot: SaveSlot,
+    folder: &std::path::Path,
+    picking: bool,
+    choose: &mut Option<SaveSlot>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("{}:", slot.label())).strong());
+        ui.label(folder.display().to_string());
+        if ui
+            .add_enabled(!picking, egui::Button::new("Change..."))
+            .clicked()
+        {
+            *choose = Some(slot);
+        }
+        if ui.button("Open").clicked() {
+            let _ = std::fs::create_dir_all(folder);
+            let _ = open::that_detached(folder);
+        }
+    });
 }
 
 /// One device: name and kind on the left, `buttons` from the right.

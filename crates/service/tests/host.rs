@@ -6,7 +6,7 @@ use std::time::Duration;
 use sofadesk_core::message::{DeviceKind, InputEvent, Message};
 use sofadesk_core::net::transfer::{Offer, SendOutcome, accept_and_receive};
 use sofadesk_core::net::{Node, NodeConfig};
-use sofadesk_service::{Event, Host, HostConfig};
+use sofadesk_service::{Event, Host, HostConfig, SaveRules};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn free_udp_port() -> u16 {
@@ -46,7 +46,10 @@ async fn pair_with_prompt_then_input_and_file() {
     let host = Host::start(
         HostConfig {
             node,
-            downloads: downloads.path().into(),
+            save: SaveRules {
+                folder: downloads.path().into(),
+                ..SaveRules::default()
+            },
             dry_run: true,
         },
         tx,
@@ -122,7 +125,29 @@ async fn pair_with_prompt_then_input_and_file() {
         _ => None,
     })
     .await;
-    assert_eq!(std::fs::read(path).unwrap(), b"hello from the phone");
+    assert_eq!(std::fs::read(&path).unwrap(), b"hello from the phone");
+    assert_eq!(path.parent().unwrap(), downloads.path());
+
+    // New save folders apply to the next file: documents by type, per device.
+    let docs = tempfile::tempdir().unwrap();
+    host.set_save_rules(SaveRules {
+        folder: downloads.path().into(),
+        sort_by_type: true,
+        documents: docs.path().into(),
+        per_device: true,
+        ..SaveRules::default()
+    });
+    session.send_file(&file, |_, _| {}).await.unwrap();
+    let path = next(&mut events, |e| match e {
+        Event::Saved { path, .. } => Some(path),
+        _ => None,
+    })
+    .await;
+    assert_eq!(path.parent().unwrap(), docs.path().join("Test phone"));
+    host.set_save_rules(SaveRules {
+        folder: downloads.path().into(),
+        ..SaveRules::default()
+    });
 
     // The PC sends a file to the phone; the phone accepts it.
     let connected = host.connected();
@@ -180,7 +205,10 @@ async fn start_host(
     let host = Host::start(
         HostConfig {
             node,
-            downloads: dir.join("downloads"),
+            save: SaveRules {
+                folder: dir.join("downloads"),
+                ..SaveRules::default()
+            },
             dry_run: true,
         },
         tx,

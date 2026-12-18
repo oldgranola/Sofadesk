@@ -19,9 +19,8 @@ use clap::Parser;
 use eframe::egui;
 use sofadesk_core::identity::{self, DeviceId};
 use sofadesk_core::message::DeviceKind;
-use sofadesk_core::net::transfer;
 use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig, PeerInfo};
-use sofadesk_service::{Event, Host, HostConfig, PairPrompt, human_size, is_wayland};
+use sofadesk_service::{Event, Host, HostConfig, PairPrompt, SaveRules, human_size, is_wayland};
 
 /// How many activity lines to keep.
 const ACTIVITY_LINES: usize = 100;
@@ -118,6 +117,11 @@ struct App {
     reconnect: Option<PeerInfo>,
     /// A reconnect was already tried since the last good connection.
     retried: bool,
+    /// The settings folder, where the Settings tab saves.
+    settings_dir: Option<PathBuf>,
+    /// Folders chosen in the folder picker, for the Settings tab.
+    folder_tx: mpsc::Sender<(tabs::SaveSlot, Option<PathBuf>)>,
+    folder_rx: mpsc::Receiver<(tabs::SaveSlot, Option<PathBuf>)>,
     ctx: egui::Context,
 }
 
@@ -130,6 +134,7 @@ impl App {
             .expect("start the background runtime");
         let (ui_tx, ui_rx) = mpsc::channel();
         let (picked_tx, picked_rx) = mpsc::channel();
+        let (folder_tx, folder_rx) = mpsc::channel();
         let mut app = Self {
             picked_tx,
             picked_rx,
@@ -146,6 +151,9 @@ impl App {
             transfers: VecDeque::new(),
             reconnect: None,
             retried: false,
+            settings_dir: None,
+            folder_tx,
+            folder_rx,
             ctx: ctx.clone(),
             runtime,
             host: None,
@@ -158,7 +166,10 @@ impl App {
             confirm_forget: None,
         };
         match app.runtime.block_on(start(args, ui_tx, ctx)) {
-            Ok(host) => app.host = Some(host),
+            Ok((host, dir)) => {
+                app.settings_dir = Some(dir);
+                app.host = Some(host);
+            }
             Err(e) => app.start_error = Some(e),
         }
         if is_wayland() && !app.dry_run {
@@ -294,6 +305,12 @@ impl App {
                     self.note(format!("Not paired with {who}: {reason}"), true);
                 }
                 Event::Problem(message) => self.note(message, true),
+            }
+        }
+        while let Ok((slot, folder)) = self.folder_rx.try_recv() {
+            self.picking = false;
+            if let Some(folder) = folder {
+                self.set_save_folder(slot, folder);
             }
         }
         while let Ok((session_id, files)) = self.picked_rx.try_recv() {
@@ -435,8 +452,13 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.label(format!(
-                        "Received files go to {}",
-                        host.downloads().display()
+                        "Received files go to {}{}",
+                        host.downloads().display(),
+                        if host.save_rules().sort_by_type {
+                            " (sorted by type: see Settings)"
+                        } else {
+                            ""
+                        }
                     ));
                 });
                 if ui.button("Open downloads folder").clicked() {
@@ -542,6 +564,7 @@ impl eframe::App for App {
                     tabs::Tab::Remote => self.remote_tab(ui),
                     tabs::Tab::Send => self.send_tab(ui),
                     tabs::Tab::Activity => self.activity_tab(ui),
+                    tabs::Tab::Settings => self.settings_tab(ui),
                 }
             }
         });
@@ -566,7 +589,11 @@ impl Drop for App {
 }
 
 /// Starts the service and forwards its events to the window, waking it up.
-async fn start(args: Args, ui_tx: mpsc::Sender<Event>, ctx: egui::Context) -> Result<Host, String> {
+async fn start(
+    args: Args,
+    ui_tx: mpsc::Sender<Event>,
+    ctx: egui::Context,
+) -> Result<(Host, PathBuf), String> {
     let dir = match args.config_dir {
         Some(d) => d,
         None => identity::default_settings_dir().map_err(|e| e.to_string())?,
@@ -574,14 +601,17 @@ async fn start(args: Args, ui_tx: mpsc::Sender<Event>, ctx: egui::Context) -> Re
     let name = args
         .name
         .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
-    let mut node = NodeConfig::listener(dir, name, DeviceKind::Desktop);
+    // Save folders from the Settings tab; --downloads wins for the main one.
+    let mut save = SaveRules::load(&dir);
+    if let Some(folder) = args.downloads {
+        save.folder = folder;
+    }
+    let mut node = NodeConfig::listener(dir.clone(), name, DeviceKind::Desktop);
     node.quic_port = args.port;
     node.discovery_port = args.discovery_port;
     let config = HostConfig {
         node,
-        downloads: args
-            .downloads
-            .unwrap_or_else(transfer::default_download_dir),
+        save,
         dry_run: args.dry_run,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -594,7 +624,7 @@ async fn start(args: Args, ui_tx: mpsc::Sender<Event>, ctx: egui::Context) -> Re
             ctx.request_repaint();
         }
     });
-    Ok(host)
+    Ok((host, dir))
 }
 
 /// "PC", "phone" and so on, for the device list.

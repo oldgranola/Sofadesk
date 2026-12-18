@@ -24,6 +24,7 @@ use sofadesk_core::net::{
     MessageSender, NetError, Node, NodeConfig, PeerInfo, Session, parse_target,
 };
 use sofadesk_core::presets;
+pub use sofadesk_core::save_rules::SaveRules;
 use sofadesk_core::shortcut::Shortcut;
 use sofadesk_core::trust::PairedDevice;
 use tokio::sync::{Mutex, mpsc::UnboundedSender, oneshot};
@@ -37,8 +38,8 @@ pub const PAIR_WAIT: Duration = Duration::from_secs(120);
 #[derive(Clone, Debug)]
 pub struct HostConfig {
     pub node: NodeConfig,
-    /// Folder for received files.
-    pub downloads: PathBuf,
+    /// Where received files are saved.
+    pub save: SaveRules,
     /// Report input instead of performing it (for testing).
     pub dry_run: bool,
 }
@@ -170,7 +171,6 @@ struct Peer {
 /// The running service.
 pub struct Host {
     node: Arc<Node>,
-    downloads: PathBuf,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
     /// Sends queued messages in order.
@@ -214,7 +214,7 @@ impl Host {
             events,
             jobs,
             dry_run: config.dry_run,
-            downloads: config.downloads.clone(),
+            save: std::sync::Mutex::new(config.save),
             prompt_lock: Mutex::new(()),
             peers: std::sync::Mutex::new(Vec::new()),
         });
@@ -239,7 +239,6 @@ impl Host {
         };
         Ok(Self {
             node,
-            downloads: config.downloads,
             shared,
             task,
             outbox_task,
@@ -256,9 +255,19 @@ impl Host {
         self.node.id()
     }
 
+    /// The main folder for received files.
+    pub fn downloads(&self) -> PathBuf {
+        self.save_rules().folder
+    }
+
     /// Where received files are saved.
-    pub fn downloads(&self) -> &PathBuf {
-        &self.downloads
+    pub fn save_rules(&self) -> SaveRules {
+        self.shared.save.lock().expect("save lock").clone()
+    }
+
+    /// Changes where received files are saved, from the next file on.
+    pub fn set_save_rules(&self, rules: SaveRules) {
+        *self.shared.save.lock().expect("save lock") = rules;
     }
 
     pub fn paired(&self) -> Vec<PairedDevice> {
@@ -544,7 +553,7 @@ struct Shared {
     events: UnboundedSender<Event>,
     jobs: mpsc::Sender<Job>,
     dry_run: bool,
-    downloads: PathBuf,
+    save: std::sync::Mutex<SaveRules>,
     /// One pairing question at a time.
     prompt_lock: Mutex<()>,
     /// Numbers connections, for [`Host::send_files`] and [`Host::send_message`].
@@ -653,6 +662,7 @@ fn press(shortcut: Shortcut, output: &mut dyn Output, events: &UnboundedSender<E
 async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
     let who = format!("{} ({})", session.peer_name(), session.peer_id().short());
     let session_id_device = session.peer_id();
+    let peer_name = session.peer_name().to_string();
     let send = |e: Event| {
         let _ = shared.events.send(e);
     };
@@ -759,7 +769,11 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
                 let (sender, conn, dir, who, events) = (
                     session.sender(),
                     session.connection(),
-                    shared.downloads.clone(),
+                    shared
+                        .save
+                        .lock()
+                        .expect("save lock")
+                        .folder_for(&offer.name, &peer_name),
                     who.clone(),
                     shared.events.clone(),
                 );

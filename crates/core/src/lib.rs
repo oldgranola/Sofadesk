@@ -13,6 +13,7 @@ pub mod identity;
 pub mod message;
 pub mod net;
 pub mod presets;
+pub mod save_rules;
 pub mod shortcut;
 pub mod trust;
 
