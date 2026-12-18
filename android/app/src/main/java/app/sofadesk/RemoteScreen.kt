@@ -65,9 +65,9 @@ fun RemoteScreen(model: SofaViewModel) {
     var typing by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Touchpad(
-            onMove = { model.send(Action.Move(it.x, it.y)) },
-            onScroll = { model.send(Action.Scroll(it.x, it.y)) },
-            onTap = { model.send(Action.Click("left")) },
+            onMove = { model.touchpadMove(it) },
+            onScroll = { model.touchpadScroll(it) },
+            onTap = { model.touchpadTap() },
             onTwoFingerTap = { model.send(Action.Click("right")) },
             onTouch = {},
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -137,9 +137,9 @@ fun BrowserScreen(model: SofaViewModel) {
         }
 
         Touchpad(
-            onMove = { model.send(Action.Move(it.x, it.y)) },
-            onScroll = { model.send(Action.Scroll(it.x, it.y)) },
-            onTap = { model.send(Action.Click("left")) },
+            onMove = { model.touchpadMove(it) },
+            onScroll = { model.touchpadScroll(it) },
+            onTap = { model.touchpadTap() },
             onTwoFingerTap = { model.send(Action.Click("right")) },
             onTouch = hideKeyboard,
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -243,8 +243,8 @@ private fun Touchpad(
                             lastCentre?.let { last ->
                                 val d = centre - last
                                 travelled += d.getDistance()
-                                // Natural scrolling: content follows the fingers.
-                                scroll(-d / SCROLL_PIXELS)
+                                // In finger direction; the settings decide which way it scrolls.
+                                scroll(d / SCROLL_PIXELS)
                             }
                             lastCentre = centre
                         } else {

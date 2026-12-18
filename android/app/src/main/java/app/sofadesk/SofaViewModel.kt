@@ -5,9 +5,11 @@ import android.content.Context
 import android.net.Uri
 import android.net.wifi.WifiManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.sofadesk.core.Button
@@ -381,6 +383,69 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
     /** Whether files from the connected PC are accepted without asking. */
     var alwaysAccept by mutableStateOf(false)
         private set
+
+    // Touchpad settings, kept on the phone.
+
+    /** What a one-finger tap does: "left", "right" or "none". */
+    var tapAction by mutableStateOf(prefs.getString("tap_action", "left") ?: "left")
+        private set
+    /** Off: content follows the fingers, like a phone. On: the other way round. */
+    var reverseScroll by mutableStateOf(prefs.getBoolean("reverse_scroll", false))
+        private set
+    /** Scroll speed, 0.25 to 3 (1 = normal). */
+    var scrollSpeed by mutableFloatStateOf(prefs.getFloat("scroll_speed", 1f))
+        private set
+    /** Pointer speed, 0.25 to 3 (1 = normal). */
+    var pointerSpeed by mutableFloatStateOf(prefs.getFloat("pointer_speed", 1f))
+        private set
+
+    fun changeTapAction(value: String) {
+        tapAction = value
+        prefs.edit().putString("tap_action", value).apply()
+    }
+
+    fun changeReverseScroll(value: Boolean) {
+        reverseScroll = value
+        prefs.edit().putBoolean("reverse_scroll", value).apply()
+    }
+
+    fun changeScrollSpeed(value: Float) {
+        scrollSpeed = value
+        prefs.edit().putFloat("scroll_speed", value).apply()
+    }
+
+    fun changePointerSpeed(value: Float) {
+        pointerSpeed = value
+        prefs.edit().putFloat("pointer_speed", value).apply()
+    }
+
+    /** Puts every touchpad setting back to normal. */
+    fun resetTouchpad() {
+        changeTapAction("left")
+        changeReverseScroll(false)
+        changeScrollSpeed(1f)
+        changePointerSpeed(1f)
+    }
+
+    /** The finger moved on the touchpad by [d] (already accelerated). */
+    fun touchpadMove(d: Offset) {
+        send(Action.Move(d.x * pointerSpeed, d.y * pointerSpeed))
+    }
+
+    /** Two fingers moved by [d] scroll steps, in finger direction. */
+    fun touchpadScroll(d: Offset) {
+        // Natural scrolling (content follows the fingers) unless reversed.
+        val sign = if (reverseScroll) 1f else -1f
+        send(Action.Scroll(d.x * scrollSpeed * sign, d.y * scrollSpeed * sign))
+    }
+
+    /** One-finger tap on the touchpad. */
+    fun touchpadTap() {
+        when (tapAction) {
+            "left" -> send(Action.Click("left"))
+            "right" -> send(Action.Click("right"))
+        }
+    }
 
     /** Queues input for the PC. */
     fun send(action: Action) {

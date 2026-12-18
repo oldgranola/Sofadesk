@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun ConnectedScreen(model: SofaViewModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     val activity = LocalContext.current as? Activity
     // Back goes to the Remote tab, then puts the app in the background.
     // It never disconnects; use Disconnect on the Devices tab for that.
@@ -64,7 +67,7 @@ fun ConnectedScreen(model: SofaViewModel) {
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Send") })
             Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Devices") })
         }
-        ConnectedLine(model.pcName)
+        ConnectedLine(model.pcName, onSettings = { settings = true })
         model.receiving?.let { (name, fraction) ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text("Receiving $name")
@@ -79,11 +82,15 @@ fun ConnectedScreen(model: SofaViewModel) {
         }
     }
     model.offer?.let { offer -> OfferDialog(model, offer) }
+    if (settings) TouchpadSettingsDialog(model, onClose = { settings = false })
 }
 
-/** A thin line under the tabs: a green dot and the connected PC's name. */
+/**
+ * A thin line under the tabs: a green dot and the connected PC's name,
+ * and a gear button at the right for the touchpad settings.
+ */
 @Composable
-private fun ConnectedLine(pcName: String) {
+private fun ConnectedLine(pcName: String, onSettings: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -95,7 +102,13 @@ private fun ConnectedLine(pcName: String) {
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        TextButton(
+            onClick = onSettings,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.height(32.dp),
+        ) { Text("⚙ Touchpad") }
     }
 }
 
