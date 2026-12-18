@@ -431,7 +431,7 @@ impl Remote {
             .into_iter()
             .find(|b| b.id == button_id)
             .ok_or_else(|| SofaError::new(format!("no button called \"{button_id}\"")))?;
-        self.input(InputEvent::Shortcut(button.shortcut))
+        self.input(button.event())
     }
 
     /// Types text on the PC.

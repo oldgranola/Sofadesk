@@ -139,10 +139,10 @@ fn search_pair_send_and_reconnect() {
     remote.move_pointer(5.0, -3.0).unwrap();
     assert_eq!(next(&input), InputEvent::MouseMove { dx: 5.0, dy: -3.0 });
     remote.press_button("lens".into()).unwrap();
-    match next(&input) {
-        InputEvent::Shortcut(s) => assert_eq!(s.to_string(), "alt+super+8"),
-        other => panic!("expected a shortcut, got {other:?}"),
-    }
+    assert_eq!(
+        next(&input),
+        InputEvent::Magnifier(sofadesk_core::message::MagnifierAction::Toggle)
+    );
     remote.click("left".into(), false).unwrap();
     assert!(matches!(next(&input), InputEvent::MouseButton { .. }));
     assert!(remote.click("sideways".into(), false).is_err());

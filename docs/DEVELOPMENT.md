@@ -57,6 +57,25 @@ mDNS uses UDP 5353. Remote mouse and keyboard need an X11 desktop session
 (Linux Mint Cinnamon's normal session); Wayland is not supported yet. If a firewall is on (`sudo ufw status`), allow them with
 `sudo ufw allow 47020:47021/udp`.
 
+## Lens and zoom buttons
+
+The phone's **Lens**, **Zoom in** and **Zoom out** buttons control the
+desktop's screen magnifier directly. No custom keyboard shortcut or script
+is needed.
+
+- **Lens** turns the magnifier on and off.
+- **Zoom in** / **Zoom out** change the magnification in steps of 0.5x,
+  from 1x to 10x. They do not turn the lens on by themselves.
+- On Cinnamon (Linux Mint) and GNOME this works through the desktop's own
+  settings (`gsettings`). You can watch it with
+  `gsettings get org.cinnamon.desktop.a11y.magnifier mag-factor`.
+- On other desktops, and if the settings can't be changed, SofaDesk falls
+  back to the old shortcuts (Alt+Super+8 for Lens, Alt+Super+= and
+  Alt+Super+- for zoom).
+
+An old Alt+Super+8 custom shortcut from the KDE Connect setup does no harm
+but is no longer needed. Windows and Wayland support come later.
+
 ## The desktop window
 
 `sofadesk-desktop` is the easiest way to run SofaDesk on the PC. It runs the

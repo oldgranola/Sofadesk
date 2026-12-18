@@ -14,6 +14,8 @@ Phase 1 focus: remote web browser control.
     Forward, Esc, F11, Zoom out, Zoom in, Lens) plus browser buttons (new tab,
     close tab, next and previous tab, reload, address bar, page up and down).
     The keys each button sends come from `crates/core/src/presets.rs`.
+    Lens and Zoom control the PC's screen magnifier directly (see
+    docs/DEVELOPMENT.md, "Lens and zoom buttons").
   - A touchpad: drag to move, tap to click, two-finger tap to right-click,
     two fingers to scroll.
   - A typing box: text is typed on the PC; a pasted `http(s)` link opens in

@@ -6,7 +6,7 @@
 //! performs the actions on the desktop through the `enigo` library (X11 on
 //! Linux, which Linux Mint Cinnamon uses; Windows and macOS natively).
 
-use sofadesk_core::message::{ButtonAction, InputEvent, MouseButton};
+use sofadesk_core::message::{ButtonAction, InputEvent, MagnifierAction, MouseButton};
 use sofadesk_core::shortcut::{Key, Modifiers, NamedKey, Shortcut};
 
 /// One modifier key.
@@ -55,6 +55,8 @@ pub enum Action {
     },
     ButtonDown(MouseButton),
     ButtonUp(MouseButton),
+    /// Control the screen magnifier (done by the service, not by `Output`).
+    Magnifier(MagnifierAction),
 }
 
 /// How many scroll units make one wheel step.
@@ -93,6 +95,7 @@ impl Planner {
             InputEvent::Modifiers(m) => self.set_modifiers(*m),
             InputEvent::Text(t) if !t.is_empty() => vec![Action::Text(t.clone())],
             InputEvent::Text(_) => vec![],
+            InputEvent::Magnifier(a) => vec![Action::Magnifier(*a)],
         }
     }
 
@@ -245,6 +248,8 @@ impl Output for EnigoOutput {
             }
             Action::ButtonDown(b) => e.button(enigo_button(*b), Direction::Press),
             Action::ButtonUp(b) => e.button(enigo_button(*b), Direction::Release),
+            // Handled by the service (see `magnifier`), never sent here.
+            Action::Magnifier(_) => Ok(()),
         };
         result.map_err(|e| e.to_string())
     }

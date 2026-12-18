@@ -7,16 +7,18 @@
 //! [`PairPrompt`] that the program answers (terminal question or popup).
 
 pub mod input;
+pub mod magnifier;
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use input::{EnigoOutput, NoOutput, Output, Planner, PrintOutput};
+use input::{Action, EnigoOutput, NoOutput, Output, Planner, PrintOutput};
 use iroh::endpoint::Connection;
 use sofadesk_core::identity::DeviceId;
-use sofadesk_core::message::{InputEvent, Message};
+use sofadesk_core::message::{InputEvent, MagnifierAction, Message};
 use sofadesk_core::net::transfer::{self, Offer, Outgoing, SendOutcome};
 use sofadesk_core::net::{MessageSender, NetError, Node, NodeConfig, Session};
+use sofadesk_core::presets;
 use sofadesk_core::trust::PairedDevice;
 use tokio::sync::{Mutex, mpsc::UnboundedSender, oneshot};
 
@@ -362,6 +364,7 @@ fn start_input_thread(
     events: UnboundedSender<Event>,
 ) -> mpsc::Sender<Job> {
     let (tx, rx) = mpsc::channel::<Job>();
+    let desktop = magnifier::Desktop::detect();
     std::thread::spawn(move || {
         let mut planners: std::collections::HashMap<u64, Planner> = Default::default();
         for job in rx {
@@ -378,6 +381,12 @@ fn start_input_thread(
                 ),
             };
             for action in &actions {
+                if let Action::Magnifier(m) = action
+                    && !output.is_dry_run()
+                {
+                    magnify(*m, desktop, output.as_mut(), &events);
+                    continue;
+                }
                 if output.is_dry_run() {
                     let _ = events.send(Event::DryRunInput {
                         who: who.clone(),
@@ -391,6 +400,32 @@ fn start_input_thread(
         }
     });
     tx
+}
+
+/// Performs a magnifier action: directly where the desktop allows it,
+/// otherwise by pressing the button's old keyboard shortcut.
+fn magnify(
+    action: MagnifierAction,
+    desktop: Option<magnifier::Desktop>,
+    output: &mut dyn Output,
+    events: &UnboundedSender<Event>,
+) {
+    if let Some(desktop) = desktop {
+        match magnifier::apply(desktop, action, &mut magnifier::GSettings) {
+            Ok(_) => return,
+            Err(e) => {
+                let _ = events.send(Event::Problem(format!(
+                    "could not change the magnifier directly ({e}); pressing its shortcut instead"
+                )));
+            }
+        }
+    }
+    let shortcut = InputEvent::Shortcut(presets::magnifier_fallback(action));
+    for step in Planner::default().plan(&shortcut) {
+        if let Err(e) = output.perform(&step) {
+            let _ = events.send(Event::Problem(format!("could not perform {step:?}: {e}")));
+        }
+    }
 }
 
 /// Handles one connected device.
