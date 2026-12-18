@@ -3,6 +3,7 @@ package app.sofadesk
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,8 +17,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,57 +32,87 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.sofadesk.core.Device
 
-/** The list of PCs: search, connect, pair, forget. */
+/** The list of PCs when nothing is connected: search, connect, pair, forget. */
 @Composable
 fun DevicesScreen(model: SofaViewModel) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SofaDesk", style = MaterialTheme.typography.headlineMedium)
-        Text("Pick your PC. It needs sofadeskd running and the same Wi-Fi.")
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = model.manualAddress,
-                onValueChange = { model.manualAddress = it },
-                label = { Text("PC IP address (optional)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Search,
-                ),
-                keyboardActions = KeyboardActions(onSearch = { model.search() }),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.size(8.dp))
-            Button(onClick = { model.search() }, enabled = !model.searching) {
-                Text("Search")
-            }
-        }
-
-        if (model.searching || model.busy) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(if (model.busy) "Connecting..." else "Searching...")
-            }
-        }
-        model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(model.devices, key = { it.id }) { device ->
-                DeviceRow(
-                    device,
-                    enabled = !model.busy,
-                    onConnect = { model.connect(device.id) },
-                    onForget = { model.unpair(device.id) },
-                )
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "SofaDesk ${BuildConfig.VERSION_NAME}",
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Text("Pick your PC. It needs SofaDesk running and the same Wi-Fi.")
+        DeviceList(model, connectedId = null)
     }
+}
+
+/**
+ * The Devices tab while connected. The connection stays open: the
+ * connected PC is shown first with a Disconnect button, and tapping
+ * another PC switches to it.
+ */
+@Composable
+fun DevicesTab(model: SofaViewModel) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Connected", style = MaterialTheme.typography.bodySmall)
+                    Text(model.pcName, style = MaterialTheme.typography.titleMedium)
+                }
+                OutlinedButton(onClick = { model.disconnect() }) { Text("Disconnect") }
+            }
+        }
+        Text("Other PCs: tap one to switch to it.")
+        DeviceList(model, connectedId = model.connectedId)
+    }
+}
+
+/** Search box, progress and the found or paired PCs, minus the connected one. */
+@Composable
+private fun ColumnScope.DeviceList(model: SofaViewModel, connectedId: String?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = model.manualAddress,
+            onValueChange = { model.manualAddress = it },
+            label = { Text("PC IP address (optional)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Search,
+            ),
+            keyboardActions = KeyboardActions(onSearch = { model.search() }),
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.size(8.dp))
+        Button(onClick = { model.search() }, enabled = !model.searching) {
+            Text("Search")
+        }
+    }
+
+    if (model.searching || model.busy) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(20.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(if (model.busy) "Connecting..." else "Searching...")
+        }
+    }
+    model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+    LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(model.devices.filter { it.id != connectedId }, key = { it.id }) { device ->
+            DeviceRow(
+                device,
+                enabled = !model.busy,
+                onConnect = { model.connect(device.id) },
+                onForget = { model.unpair(device.id) },
+            )
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(
+        "SofaDesk ${BuildConfig.VERSION_NAME}",
+        style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 @Composable
