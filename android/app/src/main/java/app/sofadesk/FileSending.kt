@@ -1,7 +1,11 @@
 package app.sofadesk
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import app.sofadesk.core.Remote
 import app.sofadesk.core.SendProgress
@@ -47,6 +51,49 @@ object FileSending {
             file.outputStream().use { input.copyTo(it) }
         }
         return file
+    }
+
+    /** Where files from the PC are received before being moved to Downloads. */
+    fun incomingDir(context: Context): File =
+        File(context.cacheDir, "incoming").apply { mkdirs() }
+
+    /**
+     * Moves a received file into the phone's Downloads/SofaDesk folder, where
+     * the Files app and other apps can see it. Blocking. Returns where it went.
+     */
+    fun moveToDownloads(context: Context, file: File): String {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SofaDesk")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)) {
+                    "could not create the file in Downloads"
+                }
+                requireNotNull(resolver.openOutputStream(uri)) { "could not write to Downloads" }.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return "Downloads/SofaDesk"
+            }
+            // Older Android: the app's own Downloads folder (no permission needed).
+            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SofaDesk").apply { mkdirs() }
+            var target = File(dir, file.name)
+            var n = 1
+            while (target.exists()) {
+                target = File(dir, "${file.nameWithoutExtension} (${n++})" +
+                    if (file.extension.isEmpty()) "" else ".${file.extension}")
+            }
+            file.copyTo(target)
+            return dir.path
+        } finally {
+            file.delete()
+        }
     }
 
     /** Writes text to `Shared text <date and time>.txt`. Blocking. */

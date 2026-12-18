@@ -16,6 +16,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+iroh = "1"
 sofadesk-core.workspace = true
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }

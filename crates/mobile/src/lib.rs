@@ -17,18 +17,26 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iroh::endpoint::Connection;
 use sofadesk_core::identity::DeviceId;
 use sofadesk_core::message::{ButtonAction, DeviceKind, InputEvent, Message, MouseButton};
-use sofadesk_core::net::transfer::SendOutcome;
+use sofadesk_core::net::transfer::{
+    Offer, Outgoing, SendOutcome, accept_and_receive_with_progress, safe_file_name,
+};
 use sofadesk_core::net::{
-    DEFAULT_DISCOVERY_PORT, FoundVia, NetError, Node, NodeConfig, PeerInfo, Session,
+    DEFAULT_DISCOVERY_PORT, FoundVia, MessageSender, NetError, Node, NodeConfig, PeerInfo, Session,
 };
 use sofadesk_core::presets::default_buttons;
 use sofadesk_core::shortcut::Shortcut;
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 uniffi::setup_scaffolding!();
 
+/// How long to wait for the PC to answer a ping.
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a reconnect may search for the PC before giving up.
 const RECONNECT_SEARCH: Duration = Duration::from_secs(2);
 
@@ -220,12 +228,13 @@ impl SofaDesk {
         let id = parse_id(&device_id)?;
         let peer = self.peer(id)?;
         let session = self.runtime.block_on(self.node.connect(&peer))?;
-        Ok(Arc::new(Remote {
-            runtime: self.runtime.clone(),
-            node: self.node.clone(),
-            peer: Mutex::new(peer),
-            session: tokio::sync::Mutex::new(Some(session)),
-        }))
+        let _guard = self.runtime.enter();
+        Ok(Arc::new(Remote::new(
+            self.runtime.clone(),
+            self.node.clone(),
+            peer,
+            session,
+        )))
     }
 }
 
@@ -244,28 +253,86 @@ impl SofaDesk {
     }
 }
 
+/// Something the PC did, for the app to show. See [`Remote::next_event`].
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum RemoteEvent {
+    /// The PC wants to send a file. Answer with [`Remote::accept_file`] or
+    /// [`Remote::reject_file`].
+    FileOffered {
+        transfer_id: u64,
+        name: String,
+        size: u64,
+    },
+    /// The connection to the PC closed. The next input reconnects.
+    Disconnected,
+}
+
 /// A connection to one PC.
 ///
-/// Input calls reconnect once on their own if the connection dropped (for
-/// example after the phone slept).
+/// Once paired, a background task reads everything the PC sends: answers to
+/// pings and file transfers, and files the PC offers (see
+/// [`Remote::next_event`]). Input calls reconnect once on their own if the
+/// connection dropped (for example after the phone slept).
 #[derive(uniffi::Object)]
 pub struct Remote {
     runtime: Arc<Runtime>,
     node: Arc<Node>,
     peer: Mutex<PeerInfo>,
-    session: tokio::sync::Mutex<Option<Session>>,
+    /// The connection before pairing finishes (pairing reads it directly).
+    unpaired: tokio::sync::Mutex<Option<Session>>,
+    /// The connection once the background reader owns it.
+    link: Mutex<Option<Link>>,
+    shared: Arc<ReaderShared>,
+    events: tokio::sync::Mutex<UnboundedReceiver<RemoteEvent>>,
+}
+
+/// A paired connection whose messages the background reader handles.
+struct Link {
+    sender: MessageSender,
+    conn: Connection,
+    reader: JoinHandle<()>,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+/// What the background reader shares with the [`Remote`].
+struct ReaderShared {
+    outgoing: Outgoing,
+    pongs: Mutex<HashMap<u64, oneshot::Sender<()>>>,
+    offers: Mutex<HashMap<u64, Offer>>,
+    events: UnboundedSender<RemoteEvent>,
+}
+
+impl Remote {
+    fn new(runtime: Arc<Runtime>, node: Arc<Node>, peer: PeerInfo, session: Session) -> Self {
+        let (tx, rx) = unbounded_channel();
+        let remote = Self {
+            runtime,
+            node,
+            peer: Mutex::new(peer),
+            unpaired: tokio::sync::Mutex::new(None),
+            link: Mutex::new(None),
+            shared: Arc::new(ReaderShared {
+                outgoing: Outgoing::default(),
+                pongs: Mutex::new(HashMap::new()),
+                offers: Mutex::new(HashMap::new()),
+                events: tx,
+            }),
+            events: tokio::sync::Mutex::new(rx),
+        };
+        if session.is_paired() {
+            remote.start_reader(session);
+        } else {
+            *remote.unpaired.try_lock().expect("new") = Some(session);
+        }
+        remote
+    }
 }
 
 #[uniffi::export]
 impl Remote {
     /// The PC's name.
     pub fn name(&self) -> String {
-        self.runtime.block_on(async {
-            match self.session.lock().await.as_ref() {
-                Some(s) => s.peer_name().to_string(),
-                None => self.peer.lock().expect("peer lock").label(),
-            }
-        })
+        self.peer.lock().expect("peer lock").label()
     }
 
     /// Whether this PC is on the paired list.
@@ -284,24 +351,39 @@ impl Remote {
     /// accept. Returns whether they accepted.
     pub fn request_pairing(&self, seconds: u32) -> Result<bool, SofaError> {
         let wait = Duration::from_secs(u64::from(seconds.clamp(5, 300)));
-        self.runtime.block_on(async {
-            let mut guard = self.session.lock().await;
+        let session = self.runtime.block_on(async {
+            let mut guard = self.unpaired.lock().await;
             let session = guard
                 .as_mut()
-                .ok_or_else(|| SofaError::new("not connected"))?;
-            Ok(session.request_pairing(wait).await?)
-        })
+                .ok_or_else(|| SofaError::new("already paired, or not connected"))?;
+            if !session.request_pairing(wait).await? {
+                return Ok::<_, SofaError>(None);
+            }
+            Ok(guard.take())
+        })?;
+        match session {
+            Some(session) => {
+                self.start_reader(session);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     /// Round-trip time in milliseconds; also checks the connection is alive.
     pub fn ping(&self) -> Result<u32, SofaError> {
+        let (sender, _) = self.link_parts()?;
+        let n = u64::from(getrandom_u32());
+        let (tx, rx) = oneshot::channel();
+        self.shared.pongs.lock().expect("pongs").insert(n, tx);
         self.runtime.block_on(async {
-            let mut guard = self.session.lock().await;
-            let session = guard
-                .as_mut()
-                .ok_or_else(|| SofaError::new("not connected"))?;
-            let rtt = session.ping().await?;
-            Ok(u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX))
+            let start = tokio::time::Instant::now();
+            sender.send(&Message::Ping(n)).await?;
+            tokio::time::timeout(PING_TIMEOUT, rx)
+                .await
+                .map_err(|_| SofaError::new("the PC did not answer"))?
+                .map_err(|_| SofaError::new("the connection closed"))?;
+            Ok(u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX))
         })
     }
 
@@ -371,38 +453,88 @@ impl Remote {
         path: String,
         progress: Box<dyn SendProgress>,
     ) -> Result<SendResult, SofaError> {
+        self.ensure_link()?;
+        let (sender, conn) = self.link_parts()?;
         let path = PathBuf::from(path);
+        let outcome = self.runtime.block_on(self.shared.outgoing.send_file(
+            &sender,
+            &conn,
+            &path,
+            |sent, total| progress.progress(sent, total),
+        ))?;
+        Ok(match outcome {
+            SendOutcome::Delivered => SendResult::Delivered,
+            SendOutcome::Rejected(reason) => SendResult::Rejected { reason },
+            SendOutcome::Damaged => SendResult::Damaged,
+        })
+    }
+
+    /// Waits up to `timeout_ms` for something from the PC, such as a file it
+    /// wants to send. Returns `None` if nothing came. The app calls this in a
+    /// loop on its own background thread while connected.
+    pub fn next_event(&self, timeout_ms: u32) -> Option<RemoteEvent> {
         self.runtime.block_on(async {
-            let mut guard = self.session.lock().await;
-            let alive = match guard.as_mut() {
-                Some(session) => session.ping().await.is_ok(),
-                None => false,
-            };
-            if !alive {
-                if let Some(old) = guard.take() {
-                    old.close().await;
-                }
-                let peer = self.refreshed_peer().await;
-                *guard = Some(self.node.connect(&peer).await?);
-            }
-            let session = guard.as_mut().expect("connected above");
-            let outcome = session
-                .send_file(&path, |sent, total| progress.progress(sent, total))
-                .await?;
-            Ok(match outcome {
-                SendOutcome::Delivered => SendResult::Delivered,
-                SendOutcome::Rejected(reason) => SendResult::Rejected { reason },
-                SendOutcome::Damaged => SendResult::Damaged,
-            })
+            let mut rx = self.events.lock().await;
+            tokio::time::timeout(Duration::from_millis(u64::from(timeout_ms)), rx.recv())
+                .await
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// Accepts a file the PC offered and saves it in `dir` (the PC's own
+    /// file name, made unique). Returns the saved file's path once it has
+    /// arrived and its checksum matched.
+    pub fn accept_file(
+        &self,
+        transfer_id: u64,
+        dir: String,
+        progress: Box<dyn SendProgress>,
+    ) -> Result<String, SofaError> {
+        let offer = self
+            .shared
+            .offers
+            .lock()
+            .expect("offers")
+            .remove(&transfer_id)
+            .ok_or_else(|| SofaError::new("that file is no longer offered"))?;
+        let (sender, conn) = self.link_parts()?;
+        let path = self.runtime.block_on(accept_and_receive_with_progress(
+            sender,
+            conn,
+            offer,
+            PathBuf::from(dir),
+            |received, total| progress.progress(received, total),
+        ))?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Declines a file the PC offered.
+    pub fn reject_file(&self, transfer_id: u64, reason: String) -> Result<(), SofaError> {
+        self.shared
+            .offers
+            .lock()
+            .expect("offers")
+            .remove(&transfer_id);
+        self.send(Message::FileReject {
+            transfer_id,
+            reason,
         })
     }
 
     /// Closes the connection. Call this from a background thread before
     /// letting go of the object, since closing waits for sent input to arrive.
     pub fn disconnect(&self) {
+        let link = self.link.lock().expect("link lock").take();
         self.runtime.block_on(async {
-            if let Some(session) = self.session.lock().await.take() {
+            if let Some(session) = self.unpaired.lock().await.take() {
                 session.close().await;
+            }
+            if let Some(mut link) = link {
+                if let Some(stop) = link.stop.take() {
+                    let _ = stop.send(());
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(3), &mut link.reader).await;
             }
         });
     }
@@ -429,22 +561,75 @@ impl Remote {
 
     /// Sends a message, reconnecting once if the connection dropped.
     fn send(&self, message: Message) -> Result<(), SofaError> {
-        self.runtime.block_on(async {
-            let mut guard = self.session.lock().await;
-            if let Some(session) = guard.as_mut()
-                && session.send(&message).await.is_ok()
-            {
-                return Ok(());
+        if let Ok((sender, _)) = self.link_parts()
+            && self.runtime.block_on(sender.send(&message)).is_ok()
+        {
+            return Ok(());
+        }
+        self.reconnect()?;
+        let (sender, _) = self.link_parts()?;
+        Ok(self.runtime.block_on(sender.send(&message))?)
+    }
+
+    /// The paired connection's sender and connection, if it is open.
+    fn link_parts(&self) -> Result<(MessageSender, Connection), SofaError> {
+        match self.link.lock().expect("link lock").as_ref() {
+            Some(link) if !link.reader.is_finished() => {
+                Ok((link.sender.clone(), link.conn.clone()))
             }
-            if let Some(old) = guard.take() {
-                old.close().await;
+            Some(_) => Err(SofaError::new("the connection closed")),
+            None if self.unpaired.try_lock().is_ok_and(|s| s.is_some()) => {
+                Err(SofaError::new("not paired yet"))
+            }
+            None => Err(SofaError::new("not connected")),
+        }
+    }
+
+    /// Reconnects if the paired connection closed.
+    fn ensure_link(&self) -> Result<(), SofaError> {
+        if self.link_parts().is_ok() {
+            return Ok(());
+        }
+        self.reconnect()
+    }
+
+    /// Connects again (with fresh addresses if a quick search finds the PC)
+    /// and starts reading from the new connection.
+    fn reconnect(&self) -> Result<(), SofaError> {
+        let old = self.link.lock().expect("link lock").take();
+        let session = self.runtime.block_on(async {
+            if let Some(mut old) = old {
+                if let Some(stop) = old.stop.take() {
+                    let _ = stop.send(());
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(2), &mut old.reader).await;
             }
             let peer = self.refreshed_peer().await;
-            let mut session = self.node.connect(&peer).await?;
-            session.send(&message).await?;
-            *guard = Some(session);
-            Ok(())
-        })
+            self.node.connect(&peer).await
+        })?;
+        if !session.is_paired() {
+            self.runtime.block_on(session.close());
+            return Err(SofaError::new(
+                "this PC no longer has this phone paired; pair again",
+            ));
+        }
+        self.start_reader(session);
+        Ok(())
+    }
+
+    /// Hands a paired session to a background reader task.
+    fn start_reader(&self, session: Session) {
+        let (sender, conn) = (session.sender(), session.connection());
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let reader = self
+            .runtime
+            .spawn(read_loop(session, stop_rx, self.shared.clone()));
+        *self.link.lock().expect("link lock") = Some(Link {
+            sender,
+            conn,
+            reader,
+            stop: Some(stop_tx),
+        });
     }
 
     /// The PC's details, with fresh addresses if a quick search finds it
@@ -465,10 +650,72 @@ impl Remote {
     }
 }
 
+/// Reads everything the PC sends on a paired connection until it closes or
+/// `stop` fires.
+async fn read_loop(
+    mut session: Session,
+    mut stop: oneshot::Receiver<()>,
+    shared: Arc<ReaderShared>,
+) {
+    loop {
+        let message = tokio::select! {
+            m = session.recv() => m,
+            _ = &mut stop => {
+                session.close().await;
+                return;
+            }
+        };
+        match message {
+            Ok(Some(message)) => {
+                if shared.outgoing.route(&message) {
+                    continue;
+                }
+                match message {
+                    Message::Ping(n) => {
+                        let _ = session.send(&Message::Pong(n)).await;
+                    }
+                    Message::Pong(n) => {
+                        if let Some(tx) = shared.pongs.lock().expect("pongs").remove(&n) {
+                            let _ = tx.send(());
+                        }
+                    }
+                    message @ Message::FileOffer { .. } => {
+                        let offer = Offer::from_message(&message).expect("is an offer");
+                        let event = RemoteEvent::FileOffered {
+                            transfer_id: offer.transfer_id,
+                            name: safe_file_name(&offer.name),
+                            size: offer.size,
+                        };
+                        shared
+                            .offers
+                            .lock()
+                            .expect("offers")
+                            .insert(offer.transfer_id, offer);
+                        let _ = shared.events.send(event);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(None) | Err(_) => {
+                let _ = shared.events.send(RemoteEvent::Disconnected);
+                return;
+            }
+        }
+    }
+}
+
 impl Drop for Remote {
     fn drop(&mut self) {
         self.disconnect();
     }
+}
+
+fn getrandom_u32() -> u32 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(1);
+    nanos ^ 0x5eed_5eed
 }
 
 fn parse_id(s: &str) -> Result<DeviceId, SofaError> {

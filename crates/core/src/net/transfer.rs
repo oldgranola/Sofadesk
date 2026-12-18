@@ -10,20 +10,24 @@
 //!    checksum, then renames it into place (never over an existing file) and
 //!    answers [`Message::FileDone`] with whether everything matched.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 
 use super::{MessageSender, NetError, Session};
 use crate::message::Message;
 
 /// Size of each piece read from disk and sent.
 const CHUNK: usize = 256 * 1024;
-/// How long to wait for the other side to accept, or to confirm the file.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait for the other side to accept (a person may be deciding),
+/// or to confirm the file.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long the receiver waits for the file's stream to start.
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -135,78 +139,18 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
 impl Session {
     /// Sends one file and waits until the other device confirms it.
     /// `progress(sent, total)` is called as bytes go out.
+    ///
+    /// This reads the session's messages while it waits. When another task
+    /// is already reading them (such as the PC service's loop), use
+    /// [`Outgoing::send_file`] instead.
     pub async fn send_file(
         &mut self,
         path: &Path,
-        mut progress: impl FnMut(u64, u64),
+        progress: impl FnMut(u64, u64),
     ) -> Result<SendOutcome, NetError> {
-        let file_err = |e: io::Error| NetError::File(format!("{}: {e}", path.display()));
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .ok_or_else(|| NetError::File(format!("{} is not a file", path.display())))?;
-        if !tokio::fs::metadata(path).await.map_err(file_err)?.is_file() {
-            return Err(NetError::File(format!(
-                "{} is not a file (folders come later)",
-                path.display()
-            )));
-        }
-        let (size, checksum) = size_and_checksum(path).await.map_err(file_err)?;
+        let (sender, conn) = (self.sender(), self.connection());
         let transfer_id = getrandom::u64().unwrap_or(1);
-
-        self.send(&Message::FileOffer {
-            transfer_id,
-            name,
-            size,
-            blake3: checksum,
-        })
-        .await?;
-        match self.wait_for_answer(transfer_id).await? {
-            Answer::Accept => {}
-            Answer::Reject(reason) => return Ok(SendOutcome::Rejected(reason)),
-            Answer::Done(_) => {
-                return Err(NetError::File(
-                    "the other device answered out of order".into(),
-                ));
-            }
-        }
-
-        let mut stream = self
-            .conn
-            .open_uni()
-            .await
-            .map_err(|e| NetError::File(e.to_string()))?;
-        stream
-            .write_all(&transfer_id.to_be_bytes())
-            .await
-            .map_err(|e| NetError::File(e.to_string()))?;
-        let mut file = tokio::fs::File::open(path).await.map_err(file_err)?;
-        let mut buf = vec![0u8; CHUNK];
-        let mut sent = 0u64;
-        progress(0, size);
-        loop {
-            use tokio::io::AsyncReadExt;
-            let n = file.read(&mut buf).await.map_err(file_err)?;
-            if n == 0 {
-                break;
-            }
-            stream
-                .write_all(&buf[..n])
-                .await
-                .map_err(|e| NetError::File(e.to_string()))?;
-            sent += n as u64;
-            progress(sent, size);
-        }
-        stream.finish().map_err(|e| NetError::File(e.to_string()))?;
-
-        match self.wait_for_answer(transfer_id).await? {
-            Answer::Done(true) => Ok(SendOutcome::Delivered),
-            Answer::Done(false) => Ok(SendOutcome::Damaged),
-            Answer::Reject(reason) => Ok(SendOutcome::Rejected(reason)),
-            Answer::Accept => Err(NetError::File(
-                "the other device answered out of order".into(),
-            )),
-        }
+        send_with(&sender, &conn, path, transfer_id, progress, self).await
     }
 
     async fn wait_for_answer(&mut self, id: u64) -> Result<Answer, NetError> {
@@ -215,30 +159,188 @@ impl Session {
                 .await
                 .map_err(|_| NetError::Timeout)??;
             match message {
-                Some(Message::FileAccept { transfer_id }) if transfer_id == id => {
-                    return Ok(Answer::Accept);
-                }
-                Some(Message::FileReject {
-                    transfer_id,
-                    reason,
-                }) if transfer_id == id => {
-                    return Ok(Answer::Reject(reason));
-                }
-                Some(Message::FileDone { transfer_id, ok }) if transfer_id == id => {
-                    return Ok(Answer::Done(ok));
-                }
                 Some(Message::Ping(n)) => self.send(&Message::Pong(n)).await?,
-                Some(_) => {}
+                Some(message) => {
+                    if let Some((transfer_id, answer)) = Answer::from_message(&message)
+                        && transfer_id == id
+                    {
+                        return Ok(answer);
+                    }
+                }
                 None => return Err(NetError::File("the other device disconnected".into())),
             }
         }
     }
 }
 
-enum Answer {
+/// Sends files on a session whose messages another task reads.
+///
+/// That task passes every message to [`Outgoing::route`], which hands the
+/// receiver's answers (accept, reject, done) to the waiting transfer. Cheap
+/// to clone; all clones share the same waiting transfers.
+#[derive(Clone, Default)]
+pub struct Outgoing {
+    waiting: Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Answer>>>>,
+}
+
+impl Outgoing {
+    /// Hands a file answer to its transfer. Returns true if the message was
+    /// a file answer (accept, reject or done), so the caller can skip it.
+    pub fn route(&self, message: &Message) -> bool {
+        let Some((id, answer)) = Answer::from_message(message) else {
+            return false;
+        };
+        if let Some(tx) = self.waiting.lock().expect("outgoing lock").get(&id) {
+            let _ = tx.send(answer);
+        }
+        true
+    }
+
+    /// Sends one file and waits until the other device confirms it.
+    pub async fn send_file(
+        &self,
+        sender: &MessageSender,
+        conn: &Connection,
+        path: &Path,
+        progress: impl FnMut(u64, u64),
+    ) -> Result<SendOutcome, NetError> {
+        let transfer_id = getrandom::u64().unwrap_or(1);
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.waiting
+            .lock()
+            .expect("outgoing lock")
+            .insert(transfer_id, tx);
+        let mut answers = Routed(rx);
+        let result = send_with(sender, conn, path, transfer_id, progress, &mut answers).await;
+        self.waiting
+            .lock()
+            .expect("outgoing lock")
+            .remove(&transfer_id);
+        result
+    }
+}
+
+/// Where a sender gets the receiver's answers about one transfer.
+trait Answers {
+    async fn next(&mut self, transfer_id: u64) -> Result<Answer, NetError>;
+}
+
+impl Answers for Session {
+    async fn next(&mut self, transfer_id: u64) -> Result<Answer, NetError> {
+        self.wait_for_answer(transfer_id).await
+    }
+}
+
+/// Answers handed over by [`Outgoing::route`].
+struct Routed(mpsc::UnboundedReceiver<Answer>);
+
+impl Answers for Routed {
+    async fn next(&mut self, _transfer_id: u64) -> Result<Answer, NetError> {
+        tokio::time::timeout(ANSWER_TIMEOUT, self.0.recv())
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .ok_or_else(|| NetError::File("the other device disconnected".into()))
+    }
+}
+
+/// Offers a file, sends it once accepted, and returns the receiver's verdict.
+async fn send_with(
+    sender: &MessageSender,
+    conn: &Connection,
+    path: &Path,
+    transfer_id: u64,
+    mut progress: impl FnMut(u64, u64),
+    answers: &mut impl Answers,
+) -> Result<SendOutcome, NetError> {
+    let file_err = |e: io::Error| NetError::File(format!("{}: {e}", path.display()));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| NetError::File(format!("{} is not a file", path.display())))?;
+    if !tokio::fs::metadata(path).await.map_err(file_err)?.is_file() {
+        return Err(NetError::File(format!(
+            "{} is not a file (folders come later)",
+            path.display()
+        )));
+    }
+    let (size, checksum) = size_and_checksum(path).await.map_err(file_err)?;
+
+    sender
+        .send(&Message::FileOffer {
+            transfer_id,
+            name,
+            size,
+            blake3: checksum,
+        })
+        .await?;
+    match answers.next(transfer_id).await? {
+        Answer::Accept => {}
+        Answer::Reject(reason) => return Ok(SendOutcome::Rejected(reason)),
+        Answer::Done(_) => {
+            return Err(NetError::File(
+                "the other device answered out of order".into(),
+            ));
+        }
+    }
+
+    let mut stream = conn
+        .open_uni()
+        .await
+        .map_err(|e| NetError::File(e.to_string()))?;
+    stream
+        .write_all(&transfer_id.to_be_bytes())
+        .await
+        .map_err(|e| NetError::File(e.to_string()))?;
+    let mut file = tokio::fs::File::open(path).await.map_err(file_err)?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut sent = 0u64;
+    progress(0, size);
+    loop {
+        use tokio::io::AsyncReadExt;
+        let n = file.read(&mut buf).await.map_err(file_err)?;
+        if n == 0 {
+            break;
+        }
+        stream
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| NetError::File(e.to_string()))?;
+        sent += n as u64;
+        progress(sent, size);
+    }
+    stream.finish().map_err(|e| NetError::File(e.to_string()))?;
+
+    match answers.next(transfer_id).await? {
+        Answer::Done(true) => Ok(SendOutcome::Delivered),
+        Answer::Done(false) => Ok(SendOutcome::Damaged),
+        Answer::Reject(reason) => Ok(SendOutcome::Rejected(reason)),
+        Answer::Accept => Err(NetError::File(
+            "the other device answered out of order".into(),
+        )),
+    }
+}
+
+/// The receiver's answer about one transfer.
+#[derive(Debug)]
+pub enum Answer {
     Accept,
     Reject(String),
     Done(bool),
+}
+
+impl Answer {
+    /// The transfer ID and answer, if the message is a file answer.
+    fn from_message(message: &Message) -> Option<(u64, Self)> {
+        match message {
+            Message::FileAccept { transfer_id } => Some((*transfer_id, Answer::Accept)),
+            Message::FileReject {
+                transfer_id,
+                reason,
+            } => Some((*transfer_id, Answer::Reject(reason.clone()))),
+            Message::FileDone { transfer_id, ok } => Some((*transfer_id, Answer::Done(*ok))),
+            _ => None,
+        }
+    }
 }
 
 /// Accepts an offer, receives the file into `dir` and tells the sender how it
@@ -250,12 +352,24 @@ pub async fn accept_and_receive(
     offer: Offer,
     dir: PathBuf,
 ) -> Result<PathBuf, NetError> {
+    accept_and_receive_with_progress(sender, conn, offer, dir, |_, _| {}).await
+}
+
+/// Like [`accept_and_receive`], calling `progress(received, total)` as bytes
+/// arrive.
+pub async fn accept_and_receive_with_progress(
+    sender: MessageSender,
+    conn: Connection,
+    offer: Offer,
+    dir: PathBuf,
+    progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, NetError> {
     sender
         .send(&Message::FileAccept {
             transfer_id: offer.transfer_id,
         })
         .await?;
-    let result = receive(&conn, &offer, &dir).await;
+    let result = receive(&conn, &offer, &dir, progress).await;
     sender
         .send(&Message::FileDone {
             transfer_id: offer.transfer_id,
@@ -265,7 +379,12 @@ pub async fn accept_and_receive(
     result
 }
 
-async fn receive(conn: &Connection, offer: &Offer, dir: &Path) -> Result<PathBuf, NetError> {
+async fn receive(
+    conn: &Connection,
+    offer: &Offer,
+    dir: &Path,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, NetError> {
     let ferr = |e: &dyn std::fmt::Display| NetError::File(e.to_string());
     let mut stream = tokio::time::timeout(STREAM_TIMEOUT, conn.accept_uni())
         .await
@@ -296,6 +415,7 @@ async fn receive(conn: &Connection, offer: &Offer, dir: &Path) -> Result<PathBuf
             }
             hasher.update(&buf[..n]);
             file.write_all(&buf[..n]).await.map_err(|e| ferr(&e))?;
+            progress(received, offer.size);
         }
         file.sync_all().await.map_err(|e| ferr(&e))?;
         if received != offer.size {

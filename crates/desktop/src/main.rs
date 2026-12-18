@@ -85,6 +85,14 @@ struct App {
     connected: Vec<String>,
     /// A paired device waiting for "Forget?" to be confirmed.
     confirm_forget: Option<(DeviceId, String)>,
+    /// Files chosen in the file picker, for a connection.
+    picked_tx: mpsc::Sender<(u64, Vec<PathBuf>)>,
+    picked_rx: mpsc::Receiver<(u64, Vec<PathBuf>)>,
+    /// The file picker is open.
+    picking: bool,
+    /// The file being sent now: (name, device, fraction sent).
+    sending: Option<(String, String, f32)>,
+    ctx: egui::Context,
 }
 
 impl App {
@@ -95,7 +103,13 @@ impl App {
             .build()
             .expect("start the background runtime");
         let (ui_tx, ui_rx) = mpsc::channel();
+        let (picked_tx, picked_rx) = mpsc::channel();
         let mut app = Self {
+            picked_tx,
+            picked_rx,
+            picking: false,
+            sending: None,
+            ctx: ctx.clone(),
             runtime,
             host: None,
             start_error: None,
@@ -178,9 +192,67 @@ impl App {
                 Event::DryRunInput { description, .. } => {
                     self.note(format!("Would do: {description}"), false)
                 }
+                Event::Sending { who, name, size } => {
+                    self.note(
+                        format!("Sending {name} ({}) to {who}", human_size(size)),
+                        false,
+                    );
+                    self.sending = Some((name, who, 0.0));
+                }
+                Event::SendProgress {
+                    who,
+                    name,
+                    sent,
+                    total,
+                } => {
+                    let fraction = if total == 0 {
+                        1.0
+                    } else {
+                        sent as f32 / total as f32
+                    };
+                    self.sending = Some((name, who, fraction));
+                }
+                Event::Sent { who, name } => {
+                    self.sending = None;
+                    self.note(format!("{name} arrived on {who}"), false);
+                }
+                Event::NotSent { who, name, reason } => {
+                    self.sending = None;
+                    self.note(format!("{name} was not sent to {who}: {reason}"), true);
+                }
                 Event::Problem(message) => self.note(message, true),
             }
         }
+        while let Ok((session_id, files)) = self.picked_rx.try_recv() {
+            self.picking = false;
+            if files.is_empty() {
+                continue;
+            }
+            if let Some(host) = &self.host {
+                let _runtime = self.runtime.enter();
+                host.send_files(session_id, files);
+            }
+        }
+    }
+
+    /// Opens the desktop's file picker on its own thread (it waits for the
+    /// person); the chosen files come back through `picked_rx`.
+    fn pick_files(&mut self, session_id: u64, who: &str) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let tx = self.picked_tx.clone();
+        let ctx = self.ctx.clone();
+        let title = format!("Send files to {who}");
+        std::thread::spawn(move || {
+            let files = rfd::FileDialog::new()
+                .set_title(title)
+                .pick_files()
+                .unwrap_or_default();
+            let _ = tx.send((session_id, files));
+            ctx.request_repaint();
+        });
     }
 
     fn header(&self, ui: &mut egui::Ui) {
@@ -227,24 +299,50 @@ impl App {
         if paired.is_empty() {
             ui.label("None yet. Open SofaDesk on your phone and tap this PC to pair.");
         }
+        let connected = host.connected();
         let mut forget = None;
+        let mut send_to = None;
         for device in &paired {
             let Some(id) = device.device_id() else {
                 continue;
             };
-            let online = self.connected.iter().any(|w| w.contains(&id.short()));
+            let link = connected.iter().find(|c| c.device_id == id && c.paired);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&device.name).strong());
-                ui.label(if online { "connected" } else { "not connected" });
+                ui.label(if link.is_some() {
+                    "connected"
+                } else {
+                    "not connected"
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Forget").clicked() {
                         forget = Some((id, device.name.clone()));
                     }
+                    if let Some(link) = link {
+                        let busy = self.picking || self.sending.is_some();
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Send files..."))
+                            .on_hover_text("Choose files on this PC to send to the phone")
+                            .clicked()
+                        {
+                            send_to = Some((link.session_id, device.name.clone()));
+                        }
+                    }
                 });
             });
         }
+        if !paired.is_empty() && connected.iter().all(|c| !c.paired) {
+            ui.label("To send files to a phone, open SofaDesk on it so it connects.");
+        }
+        if let Some((name, who, fraction)) = &self.sending {
+            ui.label(format!("Sending {name} to {who}"));
+            ui.add(egui::ProgressBar::new(*fraction).show_percentage());
+        }
         if forget.is_some() {
             self.confirm_forget = forget;
+        }
+        if let Some((session_id, name)) = send_to {
+            self.pick_files(session_id, &name);
         }
     }
 

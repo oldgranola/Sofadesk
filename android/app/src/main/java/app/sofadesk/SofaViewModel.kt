@@ -15,10 +15,17 @@ import app.sofadesk.core.Device
 import app.sofadesk.core.Remote
 import app.sofadesk.core.SofaDesk
 import app.sofadesk.core.buttons as defaultButtons
+import app.sofadesk.core.RemoteEvent
+import app.sofadesk.core.SendProgress
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** A file the PC wants to send, waiting for the person's answer. */
+data class IncomingOffer(val transferId: ULong, val name: String, val size: ULong)
 
 /** Which screen is showing. */
 enum class Screen { Devices, Pairing, Remote }
@@ -132,8 +139,11 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
             val (name, paired, code) = result.getOrNull() ?: return@launch
             pcName = name
             Core.setLastDevice(getApplication(), deviceId)
+            this@SofaViewModel.deviceId = deviceId
+            alwaysAccept = alwaysAccepts(deviceId)
             if (paired) {
                 screen = Screen.Remote
+                remote?.let { startListening(it) }
             } else {
                 pairingCode = code
                 screen = Screen.Pairing
@@ -151,7 +161,10 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 screen = Screen.Devices
             }
             when (accepted.getOrNull()) {
-                true -> screen = Screen.Remote
+                true -> {
+                    screen = Screen.Remote
+                    startListening(r)
+                }
                 false -> {
                     status = "The PC said no to pairing."
                     screen = Screen.Devices
@@ -164,6 +177,9 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
     /** Leaves the remote screen and shows the device list. */
     fun showDevices() {
         screen = Screen.Devices
+        listenJob?.cancel()
+        offer = null
+        offerQueue.clear()
         viewModelScope.launch {
             devices = withContext(rust) {
                 remote?.let { it.disconnect(); it.destroy() }
@@ -246,6 +262,106 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** The file the PC wants to send, shown as an Accept / Decline popup. */
+    var offer by mutableStateOf<IncomingOffer?>(null)
+        private set
+    private val offerQueue = ArrayDeque<IncomingOffer>()
+    /** The file arriving from the PC and how far along (0 to 1). */
+    var receiving by mutableStateOf<Pair<String, Float>?>(null)
+        private set
+    private var listenJob: Job? = null
+    private var deviceId: String? = null
+
+    /** Listens for things the PC sends (files it offers) while connected. */
+    private fun startListening(r: Remote) {
+        listenJob?.cancel()
+        listenJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive && remote === r) {
+                val event = runCatching { r.nextEvent(1000u) }.getOrNull() ?: continue
+                withContext(Dispatchers.Main) { onEvent(r, event) }
+            }
+        }
+    }
+
+    private fun onEvent(r: Remote, event: RemoteEvent) {
+        when (event) {
+            is RemoteEvent.FileOffered -> {
+                val o = IncomingOffer(event.transferId, event.name, event.size)
+                if (alwaysAccepts(deviceId)) {
+                    receive(r, o)
+                } else if (offer == null) {
+                    offer = o
+                } else {
+                    offerQueue.addLast(o)
+                }
+            }
+            is RemoteEvent.Disconnected -> {}
+        }
+    }
+
+    private fun alwaysAccepts(id: String?): Boolean =
+        id != null && prefs.getStringSet("always_accept", emptySet())!!.contains(id)
+
+    /** The person answered the popup. */
+    fun answerOffer(accept: Boolean, always: Boolean) {
+        val o = offer ?: return
+        offer = offerQueue.removeFirstOrNull()
+        val r = remote ?: return
+        if (accept && always) {
+            deviceId?.let { id ->
+                val set = prefs.getStringSet("always_accept", emptySet())!!.toMutableSet()
+                set += id
+                prefs.edit().putStringSet("always_accept", set).apply()
+            }
+            alwaysAccept = true
+        }
+        if (accept) {
+            receive(r, o)
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { r.rejectFile(o.transferId, "declined on the phone") }
+            }
+            sendLines += ShareLine("Declined ${o.name} from $pcName.", null)
+        }
+    }
+
+    private fun receive(r: Remote, o: IncomingOffer) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            receiving = o.name to 0f
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val progress = object : SendProgress {
+                        override fun progress(sent: ULong, total: ULong) {
+                            val f = if (total == 0uL) 1f else sent.toFloat() / total.toFloat()
+                            viewModelScope.launch { receiving = o.name to f }
+                        }
+                    }
+                    val path = r.acceptFile(o.transferId, FileSending.incomingDir(app).absolutePath, progress)
+                    FileSending.moveToDownloads(app, java.io.File(path))
+                }
+            }
+            receiving = null
+            sendLines += result.fold(
+                { where -> ShareLine("Received ${o.name} from $pcName, saved in $where.", true) },
+                { ShareLine("${o.name} was not received: ${it.message}", false) },
+            )
+        }
+    }
+
+    /** Stops always accepting files from the connected PC. */
+    fun stopAlwaysAccepting() {
+        val id = deviceId ?: return
+        val set = prefs.getStringSet("always_accept", emptySet())!!.toMutableSet()
+        set -= id
+        prefs.edit().putStringSet("always_accept", set).apply()
+        alwaysAccept = false
+    }
+
+    /** Whether files from the connected PC are accepted without asking. */
+    var alwaysAccept by mutableStateOf(false)
+        private set
 
     /** Queues input for the PC. */
     fun send(action: Action) {
