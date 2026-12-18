@@ -1,0 +1,43 @@
+# Builds the Linux installer (.deb) on Ubuntu 22.04, the base of Linux Mint 21.x,
+# so it installs on Mint 21.3 and anything newer. Download it from the run's
+# "Artifacts" section (sofadesk-deb). See docs/INSTALL-LINUX.md.
+name: Linux installer
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deb:
+    name: Build .deb (Ubuntu 22.04)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the .deb
+        run: packaging/linux/build-deb.sh "${{ github.run_number }}"
+      - name: Check that it installs and runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./target/deb/sofadesk_*.deb
+          sofadesk-desktop --version
+          sofadeskd --version
+          sofadesk --version
+          test -f /usr/share/applications/sofadesk.desktop
+          desktop-file-validate /usr/share/applications/sofadesk.desktop || true
+          HOME="$(mktemp -d)" sh -c 'sofadesk-start-at-login on && sofadesk-start-at-login status | grep -q on && sofadesk-start-at-login off'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sofadesk-deb
+          path: target/deb/*.deb
+          if-no-files-found: error
