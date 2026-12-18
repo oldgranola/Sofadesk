@@ -656,10 +656,6 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
     let send = |e: Event| {
         let _ = shared.events.send(e);
     };
-    send(Event::Connected {
-        who: who.clone(),
-        paired: session.is_paired(),
-    });
     let outgoing = Outgoing::default();
     shared.peers.lock().expect("peers lock").push(Peer {
         info: Connected {
@@ -672,6 +668,11 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
         sender: session.sender(),
         conn: session.connection(),
         outgoing: outgoing.clone(),
+    });
+    // Announced only once listed, so `Host::connected` already has it.
+    send(Event::Connected {
+        who: who.clone(),
+        paired: session.is_paired(),
     });
     loop {
         let message = session.recv().await;
