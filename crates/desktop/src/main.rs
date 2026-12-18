@@ -5,6 +5,9 @@
 //! with the 6-digit code, lists paired devices (with Forget) and recent
 //! activity. Closing the window stops the service.
 
+// No black console window behind the SofaDesk window on Windows (release builds).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc;

@@ -8,6 +8,7 @@
 
 pub mod input;
 pub mod magnifier;
+pub mod windows_magnifier;
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -19,6 +20,7 @@ use sofadesk_core::message::{InputEvent, MagnifierAction, Message};
 use sofadesk_core::net::transfer::{self, Offer, Outgoing, SendOutcome};
 use sofadesk_core::net::{MessageSender, NetError, Node, NodeConfig, Session};
 use sofadesk_core::presets;
+use sofadesk_core::shortcut::Shortcut;
 use sofadesk_core::trust::PairedDevice;
 use tokio::sync::{Mutex, mpsc::UnboundedSender, oneshot};
 
@@ -410,6 +412,18 @@ fn magnify(
     output: &mut dyn Output,
     events: &UnboundedSender<Event>,
 ) {
+    if cfg!(windows) {
+        match windows_magnifier::apply(action, &mut windows_magnifier::RealSystem) {
+            Ok(windows_magnifier::Outcome::Done(_)) => {}
+            Ok(windows_magnifier::Outcome::Press(shortcut)) => press(shortcut, output, events),
+            Err(e) => {
+                let _ = events.send(Event::Problem(format!(
+                    "could not control Windows Magnifier: {e}"
+                )));
+            }
+        }
+        return;
+    }
     if let Some(desktop) = desktop {
         match magnifier::apply(desktop, action, &mut magnifier::GSettings) {
             Ok(_) => return,
@@ -420,8 +434,12 @@ fn magnify(
             }
         }
     }
-    let shortcut = InputEvent::Shortcut(presets::magnifier_fallback(action));
-    for step in Planner::default().plan(&shortcut) {
+    press(presets::magnifier_fallback(action), output, events);
+}
+
+/// Presses a shortcut on the PC.
+fn press(shortcut: Shortcut, output: &mut dyn Output, events: &UnboundedSender<Event>) {
+    for step in Planner::default().plan(&InputEvent::Shortcut(shortcut)) {
         if let Err(e) = output.perform(&step) {
             let _ = events.send(Event::Problem(format!("could not perform {step:?}: {e}")));
         }

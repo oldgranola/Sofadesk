@@ -74,7 +74,8 @@ is needed.
   Alt+Super+- for zoom).
 
 An old Alt+Super+8 custom shortcut from the KDE Connect setup does no harm
-but is no longer needed. Windows and Wayland support come later.
+but is no longer needed. On Windows, see "SofaDesk on Windows" below.
+Wayland support comes later.
 
 ## The desktop window
 
@@ -122,6 +123,37 @@ To stop starting it at login:
 ```
 rm ~/.config/autostart/sofadesk.desktop
 ```
+
+## SofaDesk on Windows
+
+Windows 11 is the target; Windows 10 works too. GitHub builds a Windows zip
+for every pull request (the "Windows" workflow, `.github/workflows/windows.yml`),
+after running the lint and tests on Windows.
+
+1. Open the pull request > **Checks** > **Windows** > **Summary**, and
+   download **sofadesk-windows** under Artifacts.
+2. Unzip it anywhere, for example into `Documents\SofaDesk`.
+3. Double-click `sofadesk-desktop.exe`. The first time:
+   - "Windows protected your PC": click **More info**, then **Run anyway**
+     (test builds are not signed yet).
+   - Windows Firewall asks about network access: allow **Private networks**,
+     or the phone can't find the PC.
+4. Pair the phone as on Linux. Received files go to `Downloads\SofaDesk`.
+
+**Lens and zoom on Windows** use Windows' built-in Magnifier, with no
+AutoHotkey or PowerToys:
+
+- **Lens** opens Magnifier, or closes it if it is open (Windows+Esc).
+- **Zoom in / Zoom out** while Magnifier is open press Windows+Plus /
+  Windows+Minus. While it is closed they change the zoom it opens with
+  (Magnifier's own setting), so zoom never opens the lens by itself.
+- Magnifier's full-screen view follows the mouse pointer, including when the
+  phone moves it. Its step size is Magnifier's own setting (Settings >
+  Accessibility > Magnifier > Zoom increment).
+
+To start SofaDesk at sign-in: Windows+R, type `shell:startup`, Enter, and put
+a shortcut to `sofadesk-desktop.exe` in that folder. The zip's `README.txt`
+repeats these steps.
 
 ## The Android app
 
@@ -227,6 +259,9 @@ request and every change to `main`: formatting check, lint, then tests. The
 "Android APK" workflow (`.github/workflows/android.yml`) builds the phone app
 alongside it; pause or restart it the same way, using the name `"Android APK"`
 (for example `gh workflow disable "Android APK" -R oldgranola/sofadesk`).
+The "Windows" workflow (`.github/workflows/windows.yml`) tests on Windows and
+builds the Windows zip; pause or restart it the same way with the name
+`Windows`.
 
 ### Pausing automatic tests
 
