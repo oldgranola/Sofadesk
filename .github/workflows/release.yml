@@ -1,0 +1,100 @@
+# Official releases. Pushing a version tag such as v0.2.0 to main builds the
+# installers and publishes them on the repository's Releases page.
+# The tag must match the version in Cargo.toml. See docs/RELEASES.md.
+#
+# On a pull request that changes this file, everything is built but nothing
+# is published, so the release build can be checked before it is used.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Read the version and compare it with the tag
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "Version in Cargo.toml: $VERSION"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${VERSION} (expected v${VERSION})."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux .deb
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - name: Build the .deb
+        # Build number 1: release packages are named sofadesk_<version>-1_amd64.deb
+        run: packaging/linux/build-deb.sh 1
+      - name: Check that it installs and runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./target/deb/sofadesk_*.deb
+          sofadesk-desktop --version
+          sofadeskd --version
+          sofadesk --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: target/deb/*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [version, linux]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: files
+          merge-multiple: true
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -l files
+          cat > notes.md <<NOTES
+          SofaDesk ${VERSION}
+
+          **Linux (Debian, Ubuntu, Linux Mint 21.3 and newer):** download the \`.deb\` and run
+          \`sudo apt install ./sofadesk_${VERSION}-1_amd64.deb\` in the folder you saved it to.
+          Installing a newer .deb the same way updates SofaDesk and keeps your pairings.
+          NOTES
+          gh release create "${GITHUB_REF_NAME}" files/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "SofaDesk ${VERSION}" \
+            --notes-file notes.md \
+            --verify-tag \
+            --latest

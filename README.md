@@ -27,6 +27,12 @@ Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw
 3. **Cloud storage.** OneDrive first, through Apache OpenDAL.
 4. **Extras.** Media controls, notifications, macOS, connecting away from home, optional KDE Connect bridge.
 
+## Download
+
+Official releases (installers for Linux, and soon Windows and Android) are on the
+[Releases page](https://github.com/oldgranola/sofadesk/releases). How to make
+one: [docs/RELEASES.md](docs/RELEASES.md).
+
 ## Build
 
 Needs Rust 1.91 or newer.
