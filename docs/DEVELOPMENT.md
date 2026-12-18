@@ -19,9 +19,10 @@ Build the command-line tool once (from the repository folder):
 cargo build --release
 ```
 
-This makes two programs in `target/release/`:
+This makes three programs in `target/release/`:
 
-- `sofadeskd`: the PC service. Run it on the PC to be controlled. It asks you
+- `sofadesk-desktop`: the SofaDesk window (see "The desktop window" below).
+- `sofadeskd`: the same PC service in a terminal. Run it on the PC to be controlled. It asks you
   to approve pairing, then lets paired devices move the mouse, press keys,
   type and open links, and saves files they send in `~/Downloads/SofaDesk`
   (change with `--downloads <folder>`). Add `--dry-run` to print input
@@ -55,6 +56,50 @@ Network ports: UDP 47020 (encrypted connections) and UDP 47021 (search).
 mDNS uses UDP 5353. Remote mouse and keyboard need an X11 desktop session
 (Linux Mint Cinnamon's normal session); Wayland is not supported yet. If a firewall is on (`sudo ufw status`), allow them with
 `sudo ufw allow 47020:47021/udp`.
+
+## The desktop window
+
+`sofadesk-desktop` is the easiest way to run SofaDesk on the PC. It runs the
+same service as `sofadeskd` inside a window, so no terminal is needed:
+
+- It shows this PC's name and where received files go, with an **Open
+  downloads folder** button.
+- Pairing requests appear as a popup with the 6-digit code and **Accept** /
+  **Decline** buttons.
+- **Paired devices** lists your phones, with **Forget** (asks first).
+- **Activity** lists recent events: connections, files received, links opened.
+
+Closing the window stops SofaDesk. Run either the window or `sofadeskd`, not
+both: they use the same network ports.
+
+To try it from the repository folder:
+
+```
+cd ~/Projects/sofadesk && cargo run --release -p sofadesk-desktop
+```
+
+### Adding it to the Mint menu
+
+This installs the program into `~/.cargo/bin` and adds **SofaDesk** to the
+menu (under Accessories or Internet):
+
+```
+cd ~/Projects/sofadesk && cargo install --path crates/desktop && mkdir -p ~/.local/share/applications && sed "s|@BIN@|$HOME/.cargo/bin/sofadesk-desktop|" crates/desktop/sofadesk.desktop > ~/.local/share/applications/sofadesk.desktop
+```
+
+Run the same command again after merging a new version to update it.
+
+### Starting it at login (optional)
+
+```
+mkdir -p ~/.config/autostart && cp ~/.local/share/applications/sofadesk.desktop ~/.config/autostart/
+```
+
+To stop starting it at login:
+
+```
+rm ~/.config/autostart/sofadesk.desktop
+```
 
 ## The Android app
 
@@ -90,14 +135,16 @@ so a new one installs over the old one and keeps your pairing.
 
 ### Pairing the phone with your PC
 
-1. On the PC, start the service and leave the window open:
+1. On the PC, open SofaDesk from the menu (see "Adding it to the Mint
+   menu"), or start it from the repository folder:
    ```
-   cargo run --release -p sofadesk-service --bin sofadeskd
+   cd ~/Projects/sofadesk && cargo run --release -p sofadesk-desktop
    ```
 2. On the phone, open SofaDesk. Your PC appears in the list (if not, type the
    PC's IP address and tap **Search**; `hostname -I` shows it).
-3. Tap the PC. The phone shows a 6-digit code; the PC window shows a code too.
-   If they match, type `y` and press Enter in the PC window.
+3. Tap the PC. The phone shows a 6-digit code, and a popup on the PC shows a
+   code too. If they match, click **Accept** on the PC. (With `sofadeskd` in a
+   terminal, type `y` and press Enter instead.)
 4. The remote screen opens. Next time the app connects to that PC by itself.
 
 ### Sending from the phone

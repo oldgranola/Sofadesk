@@ -1,0 +1,133 @@
+//! The shared service against a phone on this computer: the pairing prompt,
+//! input reports in dry-run mode, and a received file.
+
+use std::time::Duration;
+
+use sofadesk_core::message::{DeviceKind, InputEvent, Message};
+use sofadesk_core::net::transfer::SendOutcome;
+use sofadesk_core::net::{Node, NodeConfig};
+use sofadesk_service::{Event, Host, HostConfig};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The next event that `want` picks, skipping others.
+async fn next<T>(events: &mut UnboundedReceiver<Event>, want: impl Fn(Event) -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(t) = want(events.recv().await.expect("events open")) {
+                return t;
+            }
+        }
+    })
+    .await
+    .expect("event in time")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_with_prompt_then_input_and_file() {
+    let pc_dir = tempfile::tempdir().unwrap();
+    let downloads = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let port = free_udp_port();
+
+    let mut node =
+        NodeConfig::listener(pc_dir.path().into(), "Test PC".into(), DeviceKind::Desktop);
+    node.quic_port = 0;
+    node.discovery_port = port;
+    node.mdns = false;
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let host = Host::start(
+        HostConfig {
+            node,
+            downloads: downloads.path().into(),
+            dry_run: true,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+
+    let mut phone_config = NodeConfig::client(
+        phone_dir.path().into(),
+        "Test phone".into(),
+        DeviceKind::Phone,
+    );
+    phone_config.mdns = false;
+    let phone = Node::start(phone_config).await.unwrap();
+    let pc = phone
+        .find(&format!("127.0.0.1:{port}"), Duration::from_millis(700))
+        .await
+        .unwrap();
+    let mut session = phone.connect(&pc).await.unwrap();
+    let paired = next(&mut events, |e| match e {
+        Event::Connected { paired, .. } => Some(paired),
+        _ => None,
+    })
+    .await;
+    assert!(!paired);
+
+    // The phone asks; the prompt shows the same code; accept it.
+    let code = session.pairing_code();
+    let ask = tokio::spawn(async move {
+        let ok = session
+            .request_pairing(Duration::from_secs(10))
+            .await
+            .unwrap();
+        (ok, session)
+    });
+    let prompt = next(&mut events, |e| match e {
+        Event::PairRequest(p) => Some(p),
+        _ => None,
+    })
+    .await;
+    assert_eq!(prompt.code, code);
+    assert!(prompt.who.starts_with("Test phone"));
+    prompt.answer(true);
+    let (ok, mut session) = ask.await.unwrap();
+    assert!(ok);
+    next(&mut events, |e| {
+        matches!(e, Event::Paired { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(host.paired().len(), 1);
+
+    // Input is reported (dry run).
+    session
+        .send(&Message::Input(InputEvent::Text("hi".into())))
+        .await
+        .unwrap();
+    let description = next(&mut events, |e| match e {
+        Event::DryRunInput { description, .. } => Some(description),
+        _ => None,
+    })
+    .await;
+    assert!(description.contains("hi"), "{description}");
+
+    // A file is saved.
+    let file = phone_dir.path().join("note.txt");
+    std::fs::write(&file, b"hello from the phone").unwrap();
+    assert_eq!(
+        session.send_file(&file, |_, _| {}).await.unwrap(),
+        SendOutcome::Delivered
+    );
+    let path = next(&mut events, |e| match e {
+        Event::Saved { path, .. } => Some(path),
+        _ => None,
+    })
+    .await;
+    assert_eq!(std::fs::read(path).unwrap(), b"hello from the phone");
+
+    // Forget the phone.
+    let phone_id = phone.id();
+    assert!(host.unpair(&phone_id).unwrap());
+    assert!(host.paired().is_empty());
+    session.close().await;
+    host.shutdown().await;
+}

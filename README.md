@@ -14,9 +14,9 @@ Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw
 | Folder | What it is |
 | --- | --- |
 | `crates/core` | Shared engine: identity, pairing, connections, messages, transfer, sync |
-| `crates/service` | PC background service (`sofadeskd`): receives files, performs remote input |
+| `crates/service` | PC service, as a library and the `sofadeskd` terminal program: receives files, performs remote input |
 | `crates/cli` | Command-line tool (`sofadesk`) |
-| `crates/desktop` | Desktop app (egui) |
+| `crates/desktop` | Desktop window (`sofadesk-desktop`, egui): runs the service, pairing popup, paired devices, activity |
 | `crates/mobile` | The core packaged for Android (UniFFI) |
 | `android/` | Android app: Kotlin and Jetpack Compose screens over `crates/mobile` |
 

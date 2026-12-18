@@ -174,6 +174,21 @@ fn take_whole(rest: &mut (f32, f32), dx: f32, dy: f32, step: f32) -> (i32, i32) 
 /// Something that can perform actions.
 pub trait Output {
     fn perform(&mut self, action: &Action) -> Result<(), String>;
+
+    /// True if actions are only reported, not performed (`--dry-run`).
+    fn is_dry_run(&self) -> bool {
+        false
+    }
+}
+
+/// Ignores actions, when the desktop cannot be controlled (the problem is
+/// reported once at start).
+pub struct NoOutput;
+
+impl Output for NoOutput {
+    fn perform(&mut self, _action: &Action) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Prints actions instead of performing them (`--dry-run`).
@@ -183,6 +198,10 @@ impl Output for PrintOutput {
     fn perform(&mut self, action: &Action) -> Result<(), String> {
         println!("  would do: {action:?}");
         Ok(())
+    }
+
+    fn is_dry_run(&self) -> bool {
+        true
     }
 }
 

@@ -1,0 +1,402 @@
+//! The SofaDesk PC service as a library, shared by the terminal program
+//! (`sofadeskd`) and the desktop window (`sofadesk-desktop`).
+//!
+//! [`Host::start`] starts networking and the input thread, then serves every
+//! device that connects. What happens is reported as [`Event`]s on a
+//! channel; a pairing request arrives as [`Event::PairRequest`] carrying a
+//! [`PairPrompt`] that the program answers (terminal question or popup).
+
+pub mod input;
+
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+
+use input::{EnigoOutput, NoOutput, Output, Planner, PrintOutput};
+use sofadesk_core::identity::DeviceId;
+use sofadesk_core::message::{InputEvent, Message};
+use sofadesk_core::net::transfer::{self, Offer};
+use sofadesk_core::net::{NetError, Node, NodeConfig, Session};
+use sofadesk_core::trust::PairedDevice;
+use tokio::sync::{Mutex, mpsc::UnboundedSender, oneshot};
+
+/// Settings for the service.
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    pub node: NodeConfig,
+    /// Folder for received files.
+    pub downloads: PathBuf,
+    /// Report input instead of performing it (for testing).
+    pub dry_run: bool,
+}
+
+/// Something that happened, for the terminal or the window to show.
+#[derive(Debug)]
+pub enum Event {
+    Connected {
+        who: String,
+        paired: bool,
+    },
+    Disconnected {
+        who: String,
+    },
+    /// A device wants to pair; answer with [`PairPrompt::answer`].
+    PairRequest(PairPrompt),
+    Paired {
+        who: String,
+    },
+    Declined {
+        who: String,
+    },
+    /// The other device gave up waiting for an answer.
+    PairCancelled {
+        who: String,
+    },
+    Receiving {
+        who: String,
+        name: String,
+        size: u64,
+    },
+    Saved {
+        who: String,
+        path: PathBuf,
+    },
+    NotSaved {
+        who: String,
+        error: String,
+    },
+    Opened {
+        who: String,
+        url: String,
+    },
+    /// Dry run: input that would have been performed.
+    DryRunInput {
+        who: String,
+        description: String,
+    },
+    Problem(String),
+}
+
+/// A pairing request waiting for the person's answer.
+#[derive(Debug)]
+pub struct PairPrompt {
+    pub who: String,
+    /// The 6-digit code, such as `482 913`, to compare with the other screen.
+    pub code: String,
+    reply: oneshot::Sender<bool>,
+}
+
+impl PairPrompt {
+    /// Accepts (`true`) or declines (`false`). Dropping it declines.
+    pub fn answer(self, accept: bool) {
+        let _ = self.reply.send(accept);
+    }
+}
+
+/// The running service.
+pub struct Host {
+    node: Arc<Node>,
+    downloads: PathBuf,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Host {
+    /// Starts the service. Must be called inside a tokio runtime.
+    pub async fn start(
+        config: HostConfig,
+        events: UnboundedSender<Event>,
+    ) -> Result<Self, NetError> {
+        let output: Box<dyn Output + Send> = if config.dry_run {
+            Box::new(PrintOutput)
+        } else {
+            match EnigoOutput::new() {
+                Ok(o) => Box::new(o),
+                Err(e) => {
+                    let _ = events.send(Event::Problem(format!(
+                        "remote mouse and keyboard are unavailable: {e}"
+                    )));
+                    Box::new(NoOutput)
+                }
+            }
+        };
+        let jobs = start_input_thread(output, events.clone());
+        let node = Arc::new(Node::start(config.node).await?);
+        let shared = Arc::new(Shared {
+            events,
+            jobs,
+            dry_run: config.dry_run,
+            downloads: config.downloads.clone(),
+            prompt_lock: Mutex::new(()),
+        });
+        let task = {
+            let node = node.clone();
+            tokio::spawn(async move {
+                let mut next_id = 0u64;
+                while let Some(result) = node.accept().await {
+                    match result {
+                        Ok(session) => {
+                            next_id += 1;
+                            tokio::spawn(serve(session, next_id, shared.clone()));
+                        }
+                        Err(e) => {
+                            let _ = shared
+                                .events
+                                .send(Event::Problem(format!("a connection failed: {e}")));
+                        }
+                    }
+                }
+            })
+        };
+        Ok(Self {
+            node,
+            downloads: config.downloads,
+            task,
+        })
+    }
+
+    /// This PC's name as others see it.
+    pub fn name(&self) -> String {
+        self.node.name().to_string()
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.node.id()
+    }
+
+    /// Where received files are saved.
+    pub fn downloads(&self) -> &PathBuf {
+        &self.downloads
+    }
+
+    pub fn paired(&self) -> Vec<PairedDevice> {
+        self.node.paired()
+    }
+
+    /// Forgets a paired device. It must pair again to connect.
+    pub fn unpair(&self, id: &DeviceId) -> Result<bool, NetError> {
+        self.node.unpair(id)
+    }
+
+    /// Stops accepting connections and closes networking.
+    pub async fn shutdown(self) {
+        self.task.abort();
+        let _ = self.task.await;
+        if let Ok(node) = Arc::try_unwrap(self.node) {
+            node.shutdown().await;
+        }
+    }
+}
+
+struct Shared {
+    events: UnboundedSender<Event>,
+    jobs: mpsc::Sender<Job>,
+    dry_run: bool,
+    downloads: PathBuf,
+    /// One pairing question at a time.
+    prompt_lock: Mutex<()>,
+}
+
+/// A job for the input thread.
+enum Job {
+    Input(u64, String, InputEvent),
+    /// A device disconnected: release anything it was holding.
+    Release(u64),
+}
+
+/// Input runs on its own thread: the desktop connection is not thread-safe,
+/// and this keeps events from different devices in order.
+fn start_input_thread(
+    mut output: Box<dyn Output + Send>,
+    events: UnboundedSender<Event>,
+) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        let mut planners: std::collections::HashMap<u64, Planner> = Default::default();
+        for job in rx {
+            let (who, actions) = match job {
+                Job::Input(session, who, event) => {
+                    (who, planners.entry(session).or_default().plan(&event))
+                }
+                Job::Release(session) => (
+                    String::new(),
+                    planners
+                        .remove(&session)
+                        .map(|mut p| p.release_all())
+                        .unwrap_or_default(),
+                ),
+            };
+            for action in &actions {
+                if output.is_dry_run() {
+                    let _ = events.send(Event::DryRunInput {
+                        who: who.clone(),
+                        description: format!("{action:?}"),
+                    });
+                } else if let Err(e) = output.perform(action) {
+                    let _ =
+                        events.send(Event::Problem(format!("could not perform {action:?}: {e}")));
+                }
+            }
+        }
+    });
+    tx
+}
+
+/// Handles one connected device.
+async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
+    let who = format!("{} ({})", session.peer_name(), session.peer_id().short());
+    let send = |e: Event| {
+        let _ = shared.events.send(e);
+    };
+    send(Event::Connected {
+        who: who.clone(),
+        paired: session.is_paired(),
+    });
+    loop {
+        match session.recv().await {
+            Ok(Some(Message::PairRequest)) => {
+                let _guard = shared.prompt_lock.lock().await;
+                let (reply, answer) = oneshot::channel();
+                send(Event::PairRequest(PairPrompt {
+                    who: who.clone(),
+                    code: session.pairing_code(),
+                    reply,
+                }));
+                let accepted = answer.await.unwrap_or(false);
+                let result = if accepted {
+                    session
+                        .accept_pairing()
+                        .await
+                        .map(|_| Event::Paired { who: who.clone() })
+                } else {
+                    session
+                        .reject_pairing("declined")
+                        .await
+                        .map(|_| Event::Declined { who: who.clone() })
+                };
+                match result {
+                    Ok(event) => send(event),
+                    Err(e) => send(Event::Problem(format!("pairing with {who} failed: {e}"))),
+                }
+            }
+            Ok(Some(Message::Ping(n))) => {
+                if session.send(&Message::Pong(n)).await.is_err() {
+                    break;
+                }
+            }
+            Ok(Some(Message::Input(event))) => {
+                if shared
+                    .jobs
+                    .send(Job::Input(session_id, who.clone(), event))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(Some(Message::OpenUrl(url))) if shared.dry_run => send(Event::DryRunInput {
+                who: who.clone(),
+                description: format!("open {url}"),
+            }),
+            Ok(Some(Message::OpenUrl(url))) => match open_url(&url) {
+                Ok(()) => send(Event::Opened {
+                    who: who.clone(),
+                    url,
+                }),
+                Err(e) => send(Event::Problem(format!("{who}: {e}"))),
+            },
+            Ok(Some(message @ Message::FileOffer { .. })) => {
+                let offer = Offer::from_message(&message).expect("is an offer");
+                send(Event::Receiving {
+                    who: who.clone(),
+                    name: offer.name.clone(),
+                    size: offer.size,
+                });
+                let (sender, conn, dir, who, events) = (
+                    session.sender(),
+                    session.connection(),
+                    shared.downloads.clone(),
+                    who.clone(),
+                    shared.events.clone(),
+                );
+                tokio::spawn(async move {
+                    let event = match transfer::accept_and_receive(sender, conn, offer, dir).await {
+                        Ok(path) => Event::Saved { who, path },
+                        Err(e) => Event::NotSaved {
+                            who,
+                            error: e.to_string(),
+                        },
+                    };
+                    let _ = events.send(event);
+                });
+            }
+            Ok(Some(Message::PairReject { .. })) => send(Event::PairCancelled { who: who.clone() }),
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(e) => {
+                send(Event::Problem(format!("{who}: {e}")));
+                break;
+            }
+        }
+    }
+    let _ = shared.jobs.send(Job::Release(session_id));
+    send(Event::Disconnected { who });
+}
+
+/// A size such as "3.2 MB".
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// Whether this desktop session is Wayland (remote input needs X11 for now).
+pub fn is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
+}
+
+/// Opens a web address in the default browser. Only http and https links are
+/// allowed, so a device cannot open files or run programs this way.
+fn open_url(url: &str) -> Result<(), String> {
+    if !is_web_url(url) {
+        return Err(format!(
+            "refused to open \"{url}\": only http:// and https:// links are allowed"
+        ));
+    }
+    open::that_detached(url).map_err(|e| format!("could not open {url}: {e}"))
+}
+
+fn is_web_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() <= 4096
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{human_size, is_web_url};
+
+    #[test]
+    fn sizes_read_well() {
+        assert_eq!(human_size(5), "5 bytes");
+        assert_eq!(human_size(3_200_000), "3.2 MB");
+    }
+
+    #[test]
+    fn only_plain_web_links_open() {
+        assert!(is_web_url("https://example.com/page?q=1"));
+        assert!(is_web_url("HTTP://example.com"));
+        assert!(!is_web_url("file:///etc/passwd"));
+        assert!(!is_web_url("javascript:alert(1)"));
+        assert!(!is_web_url("https://example.com/a b"));
+        assert!(!is_web_url("https://example.com/\n--flag"));
+        assert!(!is_web_url("ftp://example.com"));
+    }
+}
