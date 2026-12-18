@@ -28,13 +28,10 @@ class MainActivity : ComponentActivity() {
                     when (model.screen) {
                         Screen.Devices -> DevicesScreen(model)
                         Screen.Pairing -> {
-                            BackHandler { model.showDevices() }
+                            BackHandler { model.disconnect() }
                             PairingScreen(model)
                         }
-                        Screen.Remote -> {
-                            BackHandler { model.showDevices() }
-                            ConnectedScreen(model)
-                        }
+                        Screen.Remote -> ConnectedScreen(model)
                     }
                     model.pairQuestion?.let { q ->
                         PairQuestionDialog(

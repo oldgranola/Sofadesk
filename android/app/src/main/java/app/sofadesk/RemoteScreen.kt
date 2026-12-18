@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,10 +49,72 @@ private const val SCROLL_PIXELS = 60f
 /** A touch shorter than this, that barely moves, is a tap (a click). */
 private const val TAP_MILLIS = 250L
 
-/** The remote: buttons, touchpad, click buttons and a typing box. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Buttons on the Remote tab's middle row, in screen order. */
+private val TOP_ROW = listOf("lens", "zoom-out", "zoom-in", "escape", "full-screen")
+/** Buttons that live on the Remote tab rather than the Browser tab. */
+val REMOTE_BUTTONS = TOP_ROW.toSet() + setOf("back", "forward")
+
+/**
+ * The remote: a big touchpad, then Lens, Z-, Z+, Esc, F11 and the keyboard
+ * button, then Back, Left click, Right click and Forward. The keyboard
+ * button opens a box that types each key straight into the PC.
+ */
 @Composable
 fun RemoteScreen(model: SofaViewModel) {
+    val byId = model.buttons.associateBy { it.id }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Touchpad(
+            onMove = { model.touchpadMove(it) },
+            onScroll = { model.touchpadScroll(it) },
+            onTap = { model.touchpadTap() },
+            onTwoFingerTap = { model.send(Action.Click("right")) },
+            onTouch = {},
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TOP_ROW.mapNotNull { byId[it] }.forEach { button ->
+                SmallButton(button.label, Modifier.weight(1f)) { model.send(Action.Button(button.id)) }
+            }
+            SmallButton("⌨", Modifier.weight(1f)) { typing = !typing }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            byId["back"]?.let { b ->
+                SmallButton(b.label, Modifier.weight(0.7f)) { model.send(Action.Button(b.id)) }
+            }
+            Button(
+                onClick = { model.send(Action.Click("left")) },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) { Text("Left") }
+            Button(
+                onClick = { model.send(Action.Click("right")) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary,
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) { Text("Right") }
+            byId["forward"]?.let { b ->
+                SmallButton(b.label, Modifier.weight(0.7f)) { model.send(Action.Button(b.id)) }
+            }
+        }
+        if (typing) LiveTypingRow(model, onDone = { typing = false })
+        model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/**
+ * The Browser tab: the browser buttons, a smaller touchpad, and the text
+ * box with Send, Enter and Backspace.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BrowserScreen(model: SofaViewModel) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // Drops the on-screen keyboard so the touchpad is fully visible again.
@@ -58,13 +123,12 @@ fun RemoteScreen(model: SofaViewModel) {
         focus.clearFocus()
     }
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // The fork's buttons first, then the browser buttons.
         FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            model.buttons.forEach { button ->
+            model.buttons.filter { it.id !in REMOTE_BUTTONS }.forEach { button ->
                 FilledTonalButton(
                     onClick = { model.send(Action.Button(button.id)) },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -73,29 +137,33 @@ fun RemoteScreen(model: SofaViewModel) {
         }
 
         Touchpad(
-            onMove = { model.send(Action.Move(it.x, it.y)) },
-            onScroll = { model.send(Action.Scroll(it.x, it.y)) },
-            onTap = { model.send(Action.Click("left")) },
+            onMove = { model.touchpadMove(it) },
+            onScroll = { model.touchpadScroll(it) },
+            onTap = { model.touchpadTap() },
             onTwoFingerTap = { model.send(Action.Click("right")) },
             onTouch = hideKeyboard,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { model.send(Action.Click("left")) }, modifier = Modifier.weight(1f)) {
-                Text("Left click")
-            }
-            Button(onClick = { model.send(Action.Click("right")) }, modifier = Modifier.weight(1f)) {
-                Text("Right click")
-            }
-        }
 
         TypingRow(model, hideKeyboard)
         model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
-/** A text box: text is typed on the PC when sent; Enter and Backspace keys. */
+/** A compact tonal button for the Remote tab's rows. */
+@Composable
+private fun SmallButton(label: String, modifier: Modifier, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+        modifier = modifier.height(40.dp),
+    ) { Text(label, maxLines = 1) }
+}
+
+/**
+ * A text box: on Send, a link opens in the PC's browser and any other text
+ * is typed into whatever is selected on the PC. Enter and Backspace keys.
+ */
 @Composable
 private fun TypingRow(model: SofaViewModel, hideKeyboard: () -> Unit) {
     var text by remember { mutableStateOf("") }
@@ -115,7 +183,7 @@ private fun TypingRow(model: SofaViewModel, hideKeyboard: () -> Unit) {
         OutlinedTextField(
             value = text,
             onValueChange = { text = it },
-            placeholder = { Text("Type, or paste a link") },
+            placeholder = { Text("Type text, or paste a link") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { sendText() }),
@@ -175,8 +243,8 @@ private fun Touchpad(
                             lastCentre?.let { last ->
                                 val d = centre - last
                                 travelled += d.getDistance()
-                                // Natural scrolling: content follows the fingers.
-                                scroll(-d / SCROLL_PIXELS)
+                                // In finger direction; the settings decide which way it scrolls.
+                                scroll(d / SCROLL_PIXELS)
                             }
                             lastCentre = centre
                         } else {

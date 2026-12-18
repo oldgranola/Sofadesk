@@ -36,6 +36,6 @@ fun PairingScreen(model: SofaViewModel) {
             textAlign = TextAlign.Center,
         )
         CircularProgressIndicator()
-        OutlinedButton(onClick = { model.showDevices() }) { Text("Cancel") }
+        OutlinedButton(onClick = { model.disconnect() }) { Text("Cancel") }
     }
 }
