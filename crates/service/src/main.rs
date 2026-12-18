@@ -10,9 +10,8 @@ use std::path::PathBuf;
 use clap::Parser;
 use sofadesk_core::identity;
 use sofadesk_core::message::DeviceKind;
-use sofadesk_core::net::transfer;
 use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig};
-use sofadesk_service::{Event, Host, HostConfig, human_size, is_wayland};
+use sofadesk_service::{Event, Host, HostConfig, SaveRules, human_size, is_wayland};
 
 #[derive(Parser)]
 #[command(
@@ -66,15 +65,18 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("      Linux Mint Cinnamon's normal (X11) session is supported.");
     }
 
+    // The same save folders as the window's Settings tab; --downloads wins.
+    let mut save = SaveRules::load(&dir);
+    if let Some(folder) = args.downloads {
+        save.folder = folder;
+    }
     let mut node = NodeConfig::listener(dir, name, DeviceKind::Desktop);
     node.quic_port = args.port;
     node.discovery_port = args.discovery_port;
     node.mdns = !args.no_mdns;
     let config = HostConfig {
         node,
-        downloads: args
-            .downloads
-            .unwrap_or_else(transfer::default_download_dir),
+        save,
         dry_run: args.dry_run,
     };
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
