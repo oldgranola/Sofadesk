@@ -119,11 +119,18 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Connects to a device; asks to pair first if needed. */
+    /**
+     * Connects to a device; asks to pair first if needed. If another PC is
+     * connected, it is disconnected first.
+     */
     fun connect(deviceId: String) {
         val core = core ?: return
+        if (busy) return
         busy = true
         status = null
+        listenJob?.cancel()
+        offer = null
+        offerQueue.clear()
         viewModelScope.launch {
             val result = withContext(rust) {
                 runCatching {
@@ -135,11 +142,17 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             busy = false
-            result.onFailure { status = "Could not connect: ${it.message}" }
+            result.onFailure {
+                status = "Could not connect: ${it.message}"
+                // Any earlier connection was closed before trying.
+                connectedId = null
+                screen = Screen.Devices
+            }
             val (name, paired, code) = result.getOrNull() ?: return@launch
             pcName = name
             Core.setLastDevice(getApplication(), deviceId)
             this@SofaViewModel.deviceId = deviceId
+            connectedId = deviceId
             alwaysAccept = alwaysAccepts(deviceId)
             if (paired) {
                 screen = Screen.Remote
@@ -156,9 +169,11 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         val r = remote ?: return
         viewModelScope.launch {
             val accepted = withContext(rust) { runCatching { r.requestPairing(120u) } }
+            // Cancelled meanwhile: the queued disconnect closes the connection.
+            if (screen != Screen.Pairing || remote !== r) return@launch
             accepted.onFailure {
                 status = "Pairing failed: ${it.message}"
-                screen = Screen.Devices
+                disconnect()
             }
             when (accepted.getOrNull()) {
                 true -> {
@@ -167,19 +182,20 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 false -> {
                     status = "The PC said no to pairing."
-                    screen = Screen.Devices
+                    disconnect()
                 }
                 null -> {}
             }
         }
     }
 
-    /** Leaves the remote screen and shows the device list. */
-    fun showDevices() {
+    /** Disconnects from the PC and shows the device list. */
+    fun disconnect() {
         screen = Screen.Devices
         listenJob?.cancel()
         offer = null
         offerQueue.clear()
+        connectedId = null
         viewModelScope.launch {
             devices = withContext(rust) {
                 remote?.let { it.disconnect(); it.destroy() }
@@ -272,6 +288,9 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var listenJob: Job? = null
     private var deviceId: String? = null
+    /** The PC that is connected now, as its device ID, or null. */
+    var connectedId by mutableStateOf<String?>(null)
+        private set
 
     /** Listens for things the PC sends (files it offers) while connected. */
     private fun startListening(r: Remote) {

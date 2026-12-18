@@ -1,8 +1,15 @@
 package app.sofadesk
 
+import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,27 +39,31 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
-/** Connected to a PC: the PC's name, then the Remote and Send tabs. */
+/** Connected to a PC: tabs on one line at the top, then the connected PC's name. */
 @Composable
 fun ConnectedScreen(model: SofaViewModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val activity = LocalContext.current as? Activity
+    // Back goes to the Remote tab, then puts the app in the background.
+    // It never disconnects; use Disconnect on the Devices tab for that.
+    BackHandler {
+        if (tab != 0) tab = 0 else activity?.moveTaskToBack(true)
+    }
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                model.pcName,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f).padding(start = 16.dp),
-            )
-            TextButton(onClick = { model.showDevices() }) { Text("Devices") }
-        }
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Remote") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Send") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Devices") })
         }
+        ConnectedLine(model.pcName)
         model.receiving?.let { (name, fraction) ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text("Receiving $name")
@@ -61,10 +72,29 @@ fun ConnectedScreen(model: SofaViewModel) {
         }
         when (tab) {
             0 -> RemoteScreen(model)
-            else -> SendScreen(model)
+            1 -> SendScreen(model)
+            else -> DevicesTab(model)
         }
     }
     model.offer?.let { offer -> OfferDialog(model, offer) }
+}
+
+/** A thin line under the tabs: a green dot and the connected PC's name. */
+@Composable
+private fun ConnectedLine(pcName: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF2E7D32)))
+        Spacer(Modifier.size(8.dp))
+        Text(
+            pcName,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** Asks whether to accept a file the PC wants to send. */
