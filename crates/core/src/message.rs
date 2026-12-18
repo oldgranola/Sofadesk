@@ -61,6 +61,19 @@ pub enum InputEvent {
     Modifiers(Modifiers),
     /// Type this text as if on a keyboard.
     Text(String),
+    /// Control the PC's screen magnifier directly (the Lens and zoom buttons).
+    Magnifier(MagnifierAction),
+}
+
+/// What to do with the PC's screen magnifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MagnifierAction {
+    /// Turn the magnifier (lens) on, or off if it is on.
+    Toggle,
+    /// Magnify more.
+    ZoomIn,
+    /// Magnify less.
+    ZoomOut,
 }
 
 /// One message between two paired devices.

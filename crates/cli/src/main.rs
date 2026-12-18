@@ -289,12 +289,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .into_iter()
                 .find(|b| b.id.eq_ignore_ascii_case(&button))
                 .ok_or_else(|| format!("no button called \"{button}\"; see `sofadesk buttons`"))?;
-            send(
-                client(),
-                &to,
-                Message::Input(InputEvent::Shortcut(preset.shortcut)),
-            )
-            .await?;
+            send(client(), &to, Message::Input(preset.event())).await?;
         }
         Command::Type { text, to } => {
             send(client(), &to, Message::Input(InputEvent::Text(text))).await?;
