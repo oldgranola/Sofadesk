@@ -18,7 +18,7 @@ use std::time::Duration;
 use input::{Action, EnigoOutput, NoOutput, Output, Planner, PrintOutput};
 use iroh::endpoint::Connection;
 use sofadesk_core::identity::DeviceId;
-use sofadesk_core::message::{InputEvent, MagnifierAction, Message};
+use sofadesk_core::message::{DeviceKind, InputEvent, MagnifierAction, Message};
 use sofadesk_core::net::transfer::{self, Offer, Outgoing, SendOutcome};
 use sofadesk_core::net::{
     MessageSender, NetError, Node, NodeConfig, PeerInfo, Session, parse_target,
@@ -153,6 +153,8 @@ pub struct Connected {
     /// Name and short ID, such as `Pixel 8 (91e3-fc7a)`.
     pub who: String,
     pub paired: bool,
+    /// PC, phone and so on, as the device said when connecting.
+    pub kind: Option<DeviceKind>,
 }
 
 /// What the service keeps about each connection, to send files on it.
@@ -169,6 +171,8 @@ pub struct Host {
     downloads: PathBuf,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
+    /// Sends queued messages in order.
+    outbox_task: tokio::task::JoinHandle<()>,
     /// Pairing started from this PC, if any.
     pairing: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -194,7 +198,17 @@ impl Host {
         };
         let jobs = start_input_thread(output, events.clone());
         let node = Arc::new(Node::start(config.node).await?);
+        let (outbox, mut outbox_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(MessageSender, Message)>();
+        let outbox_task = tokio::spawn(async move {
+            while let Some((sender, message)) = outbox_rx.recv().await {
+                // A failure means the connection closed; `serve` reports that.
+                let _ = sender.send(&message).await;
+            }
+        });
         let shared = Arc::new(Shared {
+            last_session_id: std::sync::atomic::AtomicU64::new(0),
+            outbox,
             events,
             jobs,
             dry_run: config.dry_run,
@@ -206,12 +220,11 @@ impl Host {
             let shared = shared.clone();
             let node = node.clone();
             tokio::spawn(async move {
-                let mut next_id = 0u64;
                 while let Some(result) = node.accept().await {
                     match result {
                         Ok(session) => {
-                            next_id += 1;
-                            tokio::spawn(serve(session, next_id, shared.clone()));
+                            let id = shared.new_session_id();
+                            tokio::spawn(serve(session, id, shared.clone()));
                         }
                         Err(e) => {
                             let _ = shared
@@ -227,6 +240,7 @@ impl Host {
             downloads: config.downloads,
             shared,
             task,
+            outbox_task,
             pairing: std::sync::Mutex::new(None),
         })
     }
@@ -427,6 +441,58 @@ impl Host {
         }
     }
 
+    /// Connects to a paired device (such as another PC to control). Once
+    /// connected it appears in [`Host::connected`] like a device that
+    /// connected here, with [`Event::Connected`]; problems arrive as
+    /// [`Event::Problem`]. Must be called inside the tokio runtime.
+    pub fn connect_to(&self, peer: PeerInfo) {
+        let node = self.node.clone();
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let who = peer.label();
+            match node.connect(&peer).await {
+                Ok(session) if session.is_paired() => {
+                    let id = shared.new_session_id();
+                    serve(session, id, shared).await;
+                }
+                Ok(session) => {
+                    session.close().await;
+                    let _ = shared
+                        .events
+                        .send(Event::Problem(format!("{who} is not paired; pair first")));
+                }
+                Err(e) => {
+                    let _ = shared
+                        .events
+                        .send(Event::Problem(format!("could not connect to {who}: {e}")));
+                }
+            }
+        });
+    }
+
+    /// Sends input to a connected, paired device (another PC to control).
+    pub fn send_input(&self, session_id: u64, event: InputEvent) {
+        self.send_message(session_id, Message::Input(event));
+    }
+
+    /// Opens a web link in a connected, paired PC's browser.
+    pub fn open_url_on(&self, session_id: u64, url: String) {
+        self.send_message(session_id, Message::OpenUrl(url));
+    }
+
+    /// Queues a message for a connected, paired device; messages go out in
+    /// the order they were queued. Problems arrive as [`Event::Problem`].
+    pub fn send_message(&self, session_id: u64, message: Message) {
+        match self.shared.paired_sender(session_id, &self.node) {
+            Ok(sender) => {
+                let _ = self.shared.outbox.send((sender, message));
+            }
+            Err(e) => {
+                let _ = self.shared.events.send(Event::Problem(e));
+            }
+        }
+    }
+
     /// Stops pairing started with [`Host::pair_with`]; the other device's
     /// question closes.
     pub fn cancel_pairing(&self) {
@@ -438,11 +504,37 @@ impl Host {
     /// Stops accepting connections and closes networking.
     pub async fn shutdown(self) {
         self.cancel_pairing();
+        self.outbox_task.abort();
         self.task.abort();
         let _ = self.task.await;
         if let Ok(node) = Arc::try_unwrap(self.node) {
             node.shutdown().await;
         }
+    }
+}
+
+impl Shared {
+    fn new_session_id(&self) -> u64 {
+        self.last_session_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    /// The sender of a connected, paired device.
+    fn paired_sender(&self, session_id: u64, node: &Node) -> Result<MessageSender, String> {
+        let peers = self.peers.lock().expect("peers lock");
+        let peer = peers
+            .iter()
+            .find(|p| p.info.session_id == session_id)
+            .ok_or("that device is no longer connected")?;
+        if !node
+            .paired()
+            .iter()
+            .any(|d| d.device_id() == Some(peer.info.device_id))
+        {
+            return Err(format!("{} is not paired", peer.info.who));
+        }
+        Ok(peer.sender.clone())
     }
 }
 
@@ -453,6 +545,10 @@ struct Shared {
     downloads: PathBuf,
     /// One pairing question at a time.
     prompt_lock: Mutex<()>,
+    /// Numbers connections, for [`Host::send_files`] and [`Host::send_message`].
+    last_session_id: std::sync::atomic::AtomicU64,
+    /// Messages to send, in order (see [`Host::send_message`]).
+    outbox: UnboundedSender<(MessageSender, Message)>,
     /// Devices connected right now.
     peers: std::sync::Mutex<Vec<Peer>>,
 }
@@ -568,6 +664,7 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
             device_id: session.peer_id(),
             who: who.clone(),
             paired: session.is_paired(),
+            kind: session.peer_kind(),
         },
         sender: session.sender(),
         conn: session.connection(),

@@ -236,6 +236,38 @@ async fn one_pc_finds_and_pairs_with_another() {
     assert!(a.paired().iter().any(|d| d.device_id() == Some(b.id())));
     assert!(b.paired().iter().any(|d| d.device_id() == Some(a.id())));
 
+    // A connects to B and controls it: input and a link arrive on B.
+    a.connect_to(peer.clone());
+    next(&mut a_events, |e| match e {
+        Event::Connected { paired: true, .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    let link = a
+        .connected()
+        .into_iter()
+        .find(|c| c.device_id == b.id())
+        .expect("B is connected");
+    assert_eq!(link.kind, Some(DeviceKind::Desktop));
+    a.send_input(link.session_id, InputEvent::Text("hello B".into()));
+    a.open_url_on(link.session_id, "https://example.com/".into());
+    // (Typing goes through B's input thread, so the two may arrive in either order.)
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(
+            next(&mut b_events, |e| match e {
+                Event::DryRunInput { description, .. } => Some(description),
+                _ => None,
+            })
+            .await,
+        );
+    }
+    assert!(seen.iter().any(|d| d.contains("hello B")), "{seen:?}");
+    assert!(
+        seen.iter().any(|d| d == "open https://example.com/"),
+        "{seen:?}"
+    );
+
     // Both forget; A asks again but cancels: B's question is withdrawn.
     b.unpair(&a.id()).unwrap();
     a.unpair(&b.id()).unwrap();

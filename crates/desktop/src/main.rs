@@ -13,14 +13,14 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 
+mod tabs;
+
 use clap::Parser;
 use eframe::egui;
 use sofadesk_core::identity::{self, DeviceId};
 use sofadesk_core::message::DeviceKind;
 use sofadesk_core::net::transfer;
-use sofadesk_core::net::{
-    DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, FoundVia, NodeConfig, PeerInfo,
-};
+use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig, PeerInfo};
 use sofadesk_service::{Event, Host, HostConfig, PairPrompt, human_size, is_wayland};
 
 /// How many activity lines to keep.
@@ -104,6 +104,15 @@ struct App {
     address: String,
     /// Pairing started from this PC: who, and the code once connected.
     outgoing: Option<(String, Option<String>)>,
+    tab: tabs::Tab,
+    /// The device the Remote and Send tabs use.
+    target: Option<DeviceId>,
+    /// The Remote tab's typing box.
+    typing: String,
+    /// The Send tab's text box.
+    note_text: String,
+    /// Files sent and received, for the Send tab.
+    transfers: VecDeque<Line>,
     ctx: egui::Context,
 }
 
@@ -125,6 +134,11 @@ impl App {
             searching: false,
             address: String::new(),
             outgoing: None,
+            tab: tabs::Tab::default(),
+            target: None,
+            typing: String::new(),
+            note_text: String::new(),
+            transfers: VecDeque::new(),
             ctx: ctx.clone(),
             runtime,
             host: None,
@@ -148,6 +162,18 @@ impl App {
             );
         }
         app
+    }
+
+    /// Adds a line to the Send tab's list (and to Activity).
+    fn transfer(&mut self, text: impl Into<String>, problem: bool) {
+        let text = text.into();
+        self.transfers.push_front(Line {
+            at: Instant::now(),
+            text: text.clone(),
+            problem,
+        });
+        self.transfers.truncate(ACTIVITY_LINES);
+        self.note(text, problem);
     }
 
     fn note(&mut self, text: impl Into<String>, problem: bool) {
@@ -196,13 +222,13 @@ impl App {
                 ),
                 Event::Saved { who, path } => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    self.note(
-                        format!("Saved {} from {who}", name.unwrap_or_default()),
+                    self.transfer(
+                        format!("Received {} from {who}", name.unwrap_or_default()),
                         false,
                     );
                 }
                 Event::NotSaved { who, error } => {
-                    self.note(format!("A file from {who} was not saved: {error}"), true)
+                    self.transfer(format!("A file from {who} was not saved: {error}"), true)
                 }
                 Event::Opened { who, url } => self.note(format!("{who} opened {url}"), false),
                 Event::DryRunInput { description, .. } => {
@@ -230,11 +256,11 @@ impl App {
                 }
                 Event::Sent { who, name } => {
                     self.sending = None;
-                    self.note(format!("{name} arrived on {who}"), false);
+                    self.transfer(format!("Sent {name} to {who}"), false);
                 }
                 Event::NotSent { who, name, reason } => {
                     self.sending = None;
-                    self.note(format!("{name} was not sent to {who}: {reason}"), true);
+                    self.transfer(format!("{name} was not sent to {who}: {reason}"), true);
                 }
                 Event::Found(list) => {
                     self.searching = false;
@@ -276,79 +302,6 @@ impl App {
             vec![address]
         });
         self.searching = true;
-    }
-
-    /// "Find devices": search the network and pair with what is found.
-    fn find_devices(&mut self, ui: &mut egui::Ui) {
-        if self.host.is_none() {
-            return;
-        }
-        ui.heading("Find devices");
-        let mut search = false;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.searching, egui::Button::new("Search"))
-                .clicked()
-            {
-                search = true;
-            }
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.address)
-                    .hint_text("IP address (optional)")
-                    .desired_width(160.0),
-            );
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                search = true;
-            }
-            if self.searching {
-                ui.spinner();
-                ui.label("Searching...");
-            }
-        });
-        if search && !self.searching {
-            self.search();
-        }
-        let mut pair = None;
-        match &self.found {
-            None => {
-                ui.label("Search for PCs and phones running SofaDesk on this network.");
-            }
-            Some(list) => {
-                let seen: Vec<&PeerInfo> = list
-                    .iter()
-                    .filter(|p| p.via != FoundVia::PairedList)
-                    .collect();
-                if seen.is_empty() && !self.searching {
-                    ui.label(
-                        "Nothing found. Check that SofaDesk is open on the other device and \
-                         that it is on the same network, or type its IP address.",
-                    );
-                }
-                for peer in seen {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(peer.label()).strong());
-                        ui.label(kind_label(peer.kind));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if peer.paired {
-                                ui.label("paired");
-                            } else if ui
-                                .add_enabled(self.outgoing.is_none(), egui::Button::new("Pair"))
-                                .clicked()
-                            {
-                                pair = Some(peer.clone());
-                            }
-                        });
-                    });
-                }
-            }
-        }
-        if let Some(peer) = pair
-            && let Some(host) = &self.host
-        {
-            let _runtime = self.runtime.enter();
-            self.outgoing = Some((peer.label(), None));
-            host.pair_with(peer);
-        }
     }
 
     /// The popup while pairing started from this PC waits for the other device.
@@ -447,81 +400,6 @@ impl App {
         }
     }
 
-    fn devices(&mut self, ui: &mut egui::Ui) {
-        let Some(host) = &self.host else { return };
-        ui.heading("Paired devices");
-        let paired = host.paired();
-        if paired.is_empty() {
-            ui.label(
-                "None yet. Use Find devices below, or open SofaDesk on your phone and tap this PC.",
-            );
-        }
-        let connected = host.connected();
-        let mut forget = None;
-        let mut send_to = None;
-        for device in &paired {
-            let Some(id) = device.device_id() else {
-                continue;
-            };
-            let link = connected.iter().find(|c| c.device_id == id && c.paired);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&device.name).strong());
-                ui.label(if link.is_some() {
-                    "connected"
-                } else {
-                    "not connected"
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Forget").clicked() {
-                        forget = Some((id, device.name.clone()));
-                    }
-                    if let Some(link) = link {
-                        let busy = self.picking || self.sending.is_some();
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Send files..."))
-                            .on_hover_text("Choose files on this PC to send to the phone")
-                            .clicked()
-                        {
-                            send_to = Some((link.session_id, device.name.clone()));
-                        }
-                    }
-                });
-            });
-        }
-        if !paired.is_empty() && connected.iter().all(|c| !c.paired) {
-            ui.label("To send files to a phone, open SofaDesk on it so it connects.");
-        }
-        if let Some((name, who, fraction)) = &self.sending {
-            ui.label(format!("Sending {name} to {who}"));
-            ui.add(egui::ProgressBar::new(*fraction).show_percentage());
-        }
-        if forget.is_some() {
-            self.confirm_forget = forget;
-        }
-        if let Some((session_id, name)) = send_to {
-            self.pick_files(session_id, &name);
-        }
-    }
-
-    fn activity_list(&self, ui: &mut egui::Ui) {
-        ui.heading("Activity");
-        if self.activity.is_empty() {
-            ui.label("Nothing yet.");
-        }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for line in &self.activity {
-                    let text = format!("{}  {}", ago(line.at), line.text);
-                    if line.problem {
-                        ui.colored_label(ui.visuals().error_fg_color, text);
-                    } else {
-                        ui.label(text);
-                    }
-                }
-            });
-    }
-
     /// The pairing popup for the oldest waiting request.
     fn pairing_popup(&mut self, ctx: &egui::Context) {
         let Some(prompt) = self.prompts.front() else {
@@ -596,12 +474,17 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
-            ui.separator();
-            self.devices(ui);
-            ui.separator();
-            self.find_devices(ui);
-            ui.separator();
-            self.activity_list(ui);
+            if self.host.is_some() {
+                ui.add_space(4.0);
+                self.tab_bar(ui);
+                ui.separator();
+                match self.tab {
+                    tabs::Tab::Devices => self.devices_tab(ui),
+                    tabs::Tab::Remote => self.remote_tab(ui),
+                    tabs::Tab::Send => self.send_tab(ui),
+                    tabs::Tab::Activity => self.activity_tab(ui),
+                }
+            }
         });
         self.pairing_popup(&ctx);
         self.outgoing_popup(&ctx);

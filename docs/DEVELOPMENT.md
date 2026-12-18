@@ -82,19 +82,26 @@ Wayland support comes later.
 `sofadesk-desktop` is the easiest way to run SofaDesk on the PC. It runs the
 same service as `sofadeskd` inside a window, so no terminal is needed:
 
-- It shows this PC's name and where received files go, with an **Open
-  downloads folder** button.
-- Pairing requests appear as a popup with the 6-digit code and **Accept** /
-  **Decline** buttons.
-- **Paired devices** lists your phones, with **Forget** (asks first). A
-  connected phone has a **Send files...** button: it opens the desktop's own
-  file picker (any folder, mounted drive or network share), and the chosen
-  files go to the phone, with a progress bar. The phone asks before accepting.
-- **Find devices** searches the network for other PCs and phones running
-  SofaDesk (type an IP address in the box if one isn't found). **Pair** next
-  to a device shows the 6-digit code here and asks the other device; accept
-  it there. A phone can be found while the SofaDesk app is open on it.
-- **Activity** lists recent events: connections, files received, links opened.
+- The top shows this PC's name and where received files go, with an **Open
+  downloads folder** button. Below it are four tabs, like the phone app:
+- **Devices:** paired and nearby devices in one list. **Search** looks for
+  PCs and phones running SofaDesk (type an IP address if one isn't found).
+  Each row has the buttons that fit: **Pair** (shows the 6-digit code here
+  and asks the other device), **Connect** (to a paired PC), **Remote** and
+  **Send** (once connected), and **Forget** (asks first). A phone can be
+  found while the SofaDesk app is open on it, and connects by itself when
+  the app is open.
+- **Remote:** controls another connected PC: the phone's buttons (Back,
+  Forward, Esc, F11, Lens, zoom, tab buttons...), a touchpad area (drag to
+  move, click, right-click, mouse wheel to scroll) and a typing box (a web
+  link opens in that PC's browser instead).
+- **Send:** choose a connected device, then **Send files...** (the desktop's
+  own file picker: any folder, mounted drive or network share), **Send
+  text** (arrives as a text file) or **Open link** (PCs only). Below is a
+  list of what was sent and received.
+- **Activity:** everything that happened, newest first.
+- Pairing requests from other devices appear as a popup with the code and
+  **Accept** / **Decline**, whatever tab is showing.
 
 Closing the window stops SofaDesk. Run either the window or `sofadeskd`, not
 both: they use the same network ports.
@@ -207,7 +214,7 @@ so a new one installs over the old one and keeps your pairing.
 
 Pairing works from either side, and between any two devices:
 
-- **From the PC:** in the window, click **Search** under **Find devices**,
+- **From the PC:** in the window, open the **Devices** tab and click **Search**,
   then **Pair** next to the phone or other PC. With the SofaDesk app open on
   the phone, it shows "Pair with ...?" and the code: tap **Accept**.
 - **PC to PC:** the same, with SofaDesk open on both PCs; accept in the
