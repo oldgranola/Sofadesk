@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,12 +55,14 @@ private val TOP_ROW = listOf("lens", "zoom-out", "zoom-in", "escape", "full-scre
 val REMOTE_BUTTONS = TOP_ROW.toSet() + setOf("back", "forward")
 
 /**
- * The remote: a big touchpad, then Lens, Z-, Z+, Esc and F11, then
- * Back, Left click, Right click and Forward.
+ * The remote: a big touchpad, then Lens, Z-, Z+, Esc, F11 and the keyboard
+ * button, then Back, Left click, Right click and Forward. The keyboard
+ * button opens a box that types each key straight into the PC.
  */
 @Composable
 fun RemoteScreen(model: SofaViewModel) {
     val byId = model.buttons.associateBy { it.id }
+    var typing by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Touchpad(
             onMove = { model.send(Action.Move(it.x, it.y)) },
@@ -74,6 +77,7 @@ fun RemoteScreen(model: SofaViewModel) {
             TOP_ROW.mapNotNull { byId[it] }.forEach { button ->
                 SmallButton(button.label, Modifier.weight(1f)) { model.send(Action.Button(button.id)) }
             }
+            SmallButton("⌨", Modifier.weight(1f)) { typing = !typing }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -99,6 +103,7 @@ fun RemoteScreen(model: SofaViewModel) {
                 SmallButton(b.label, Modifier.weight(0.7f)) { model.send(Action.Button(b.id)) }
             }
         }
+        if (typing) LiveTypingRow(model, onDone = { typing = false })
         model.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -155,7 +160,10 @@ private fun SmallButton(label: String, modifier: Modifier, onClick: () -> Unit) 
     ) { Text(label, maxLines = 1) }
 }
 
-/** A text box: text is typed on the PC when sent; Enter and Backspace keys. */
+/**
+ * A text box: on Send, a link opens in the PC's browser and any other text
+ * is typed into whatever is selected on the PC. Enter and Backspace keys.
+ */
 @Composable
 private fun TypingRow(model: SofaViewModel, hideKeyboard: () -> Unit) {
     var text by remember { mutableStateOf("") }
@@ -175,7 +183,7 @@ private fun TypingRow(model: SofaViewModel, hideKeyboard: () -> Unit) {
         OutlinedTextField(
             value = text,
             onValueChange = { text = it },
-            placeholder = { Text("Type, or paste a link") },
+            placeholder = { Text("Type text, or paste a link") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { sendText() }),
