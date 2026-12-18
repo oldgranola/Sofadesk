@@ -60,8 +60,9 @@ fun ConnectedScreen(model: SofaViewModel) {
     Column(Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Remote") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Send") })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Devices") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Browser") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Send") })
+            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Devices") })
         }
         ConnectedLine(model.pcName)
         model.receiving?.let { (name, fraction) ->
@@ -72,7 +73,8 @@ fun ConnectedScreen(model: SofaViewModel) {
         }
         when (tab) {
             0 -> RemoteScreen(model)
-            1 -> SendScreen(model)
+            1 -> BrowserScreen(model)
+            2 -> SendScreen(model)
             else -> DevicesTab(model)
         }
     }
