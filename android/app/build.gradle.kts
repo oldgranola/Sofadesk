@@ -7,8 +7,20 @@ plugins {
 // The Rust library and its Kotlin bindings are made by ../build-rust.sh.
 
 // The build number goes up with every GitHub build ("Android APK" run
-// number), so each new APK shows a new number and installs as an update.
+// number), so each new test APK shows a new number and installs as an update.
 val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
+// The app version is the one in the workspace Cargo.toml, shared with the PC apps.
+val appVersion: String = rootProject.file("../Cargo.toml").readLines()
+    .first { it.startsWith("version = ") }
+    .substringAfter('"').substringBefore('"')
+// Official releases: 0.2.0 -> 2000, 1.4.3 -> 1004003. Always grows with the version.
+val releaseVersionCode: Int = appVersion.split(".").map { it.toInt() }
+    .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
+
+// The official release key comes from GitHub secrets (see docs/RELEASES.md).
+// Without it (on a normal PC build) the release build is left unsigned.
+val releaseKeystore: String? = System.getenv("ANDROID_KEYSTORE_FILE")
 val uniffiDir = layout.buildDirectory.dir("generated/uniffi")
 
 android {
@@ -19,25 +31,43 @@ android {
         applicationId = "app.sofadesk"
         minSdk = 26
         targetSdk = 36
-        versionCode = buildNumber
-        versionName = "0.1.0 (build $buildNumber)"
+        versionCode = releaseVersionCode
+        versionName = appVersion
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
-    // A fixed test key, so each new test APK installs over the last one
-    // (keeping the pairing). Not for publishing in an app store.
     signingConfigs {
+        // A fixed test key, so each new test APK installs over the last one
+        // (keeping the pairing). Only for the "SofaDesk Test" app.
         getByName("debug") {
             storeFile = file("debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
+        // Test builds: a separate app ("SofaDesk Test", app.sofadesk.test), so it
+        // can sit next to the official app on the same phone.
+        debug {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = " test (build $buildNumber)"
+            // Its name comes from src/debug/res/values/strings.xml.
+        }
         release {
             isMinifyEnabled = false
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -53,6 +83,13 @@ android {
 
     sourceSets["main"].java.srcDir(uniffiDir.map { it.dir("kotlin") })
     sourceSets["main"].jniLibs.srcDir(uniffiDir.map { it.dir("jniLibs") })
+}
+
+// Test builds count up with the GitHub run number, so each one installs as an update.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.outputs.forEach { it.versionCode.set(buildNumber) }
+    }
 }
 
 kotlin {

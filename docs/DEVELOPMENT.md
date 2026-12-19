@@ -188,14 +188,24 @@ The app's screens are Kotlin (Jetpack Compose) in `android/`. Everything else
 (finding PCs, pairing, sending input) is the Rust core, packaged by
 `crates/mobile` and called through UniFFI. See `android/README.md`.
 
+### Official app and test app
+
+- **SofaDesk** (app id `app.sofadesk`): the official app, from the
+  [Releases page](https://github.com/oldgranola/sofadesk/releases), signed
+  with the private release key (see docs/RELEASES.md). A newer release
+  installs over it as an update.
+- **SofaDesk Test** (app id `app.sofadesk.test`): the test APK built for every
+  pull request. It is a separate app, so both can be on the phone at once;
+  each has its own pairings.
+
 ### Getting the test APK onto your phone
 
-GitHub builds the APK on every pull request ("Android APK" workflow).
+GitHub builds the test APK on every pull request ("Android APK" workflow).
 
 1. On the pull request page, open the **Checks** tab, then **Android APK** in
    the left list, then **Summary**. Under **Artifacts**, click
    **sofadesk-android-apk** to download a zip.
-2. Unzip it; it holds `sofadesk.apk`:
+2. Unzip it; it holds `sofadesk-test.apk`:
    ```
    cd ~/Downloads && unzip -o sofadesk-android-apk.zip
    ```
@@ -205,7 +215,7 @@ GitHub builds the APK on every pull request ("Android APK" workflow).
    ```
 4. Send the APK to the phone (put your phone's name in the quotes):
    ```
-   kdeconnect-cli -n "Your phone name" --share ~/Downloads/sofadesk.apk
+   kdeconnect-cli -n "Your phone name" --share ~/Downloads/sofadesk-test.apk
    ```
 5. On the phone, tap the KDE Connect notification (or open the file from
    Downloads) and tap **Install**. The first time, Android asks you to allow

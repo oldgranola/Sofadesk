@@ -1,4 +1,4 @@
-# Builds the Android test APK. Runs on every pull request and every change
+# Builds the Android test APK (the separate "SofaDesk Test" app). Runs on every pull request and every change
 # to main; the APK is attached to the run as "sofadesk-android-apk".
 # To pause or restart, see docs/DEVELOPMENT.md ("Pausing automatic tests").
 name: Android APK
@@ -44,9 +44,9 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk sofadesk.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk sofadesk-test.apk
       - uses: actions/upload-artifact@v4
         with:
           name: sofadesk-android-apk
-          path: sofadesk.apk
+          path: sofadesk-test.apk
           retention-days: 30

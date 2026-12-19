@@ -29,7 +29,7 @@ Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw
 
 ## Download
 
-Official releases (installers for Linux and Windows, and soon Android) are on the
+Official releases (Linux, Windows and Android) are on the
 [Releases page](https://github.com/oldgranola/sofadesk/releases). How to make
 one: [docs/RELEASES.md](docs/RELEASES.md).
 
