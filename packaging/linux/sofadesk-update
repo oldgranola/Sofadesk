@@ -1,0 +1,121 @@
+#!/bin/sh
+# sofadesk-update: update SofaDesk to the newest release on GitHub.
+#
+#   sofadesk-update              install the newest release if it is newer
+#   sofadesk-update --check      only say whether a newer release exists
+#   sofadesk-update --set-token  save a GitHub token (needed while the
+#                                repository is private and gh is not set up)
+#
+# GitHub access: uses the gh command if it is installed and signed in;
+# otherwise a token from $GITHUB_TOKEN or ~/.config/sofadesk/github-token.
+set -eu
+
+REPO="oldgranola/sofadesk"
+API="https://api.github.com/repos/$REPO"
+TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/sofadesk/github-token"
+ARCH="$(dpkg --print-architecture)"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'sofadesk-update: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    say "Usage: sofadesk-update [--check | --set-token | --help]"
+    say "  (no option)   install the newest SofaDesk release if it is newer"
+    say "  --check       only check, change nothing"
+    say "  --set-token   save a GitHub token for downloading releases"
+}
+
+set_token() {
+    say "Paste your GitHub token and press Enter (it is not shown):"
+    stty -echo 2>/dev/null || true
+    IFS= read -r token || token=""
+    stty echo 2>/dev/null || true
+    say ""
+    [ -n "$token" ] || die "no token entered, nothing saved"
+    mkdir -p "$(dirname "$TOKEN_FILE")"
+    (umask 077 && printf '%s\n' "$token" > "$TOKEN_FILE")
+    say "Saved to $TOKEN_FILE"
+}
+
+CHECK_ONLY=0
+case "${1:-}" in
+    "") ;;
+    --check) CHECK_ONLY=1 ;;
+    --set-token) set_token; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+TOKEN="${GITHUB_TOKEN:-}"
+if [ -z "$TOKEN" ] && [ -s "$TOKEN_FILE" ]; then
+    TOKEN="$(head -n 1 "$TOKEN_FILE")"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+chmod 755 "$TMP" # apt reads the file as its own user
+
+# Find the newest release: sets TAG, ASSET (file name) and ASSET_ID (token only).
+if [ -z "$TOKEN" ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    METHOD=gh
+    TAG="$(gh release view --repo "$REPO" --json tagName --jq .tagName)" \
+        || die "could not read the newest release with gh"
+    ASSET="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' \
+        | grep "_${ARCH}\.deb\$" | head -n 1 || true)"
+    ASSET_ID=""
+elif [ -n "$TOKEN" ]; then
+    METHOD=token
+    command -v curl >/dev/null 2>&1 || die "curl is needed: sudo apt install curl"
+    curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+        "$API/releases/latest" > "$TMP/latest.json" \
+        || die "could not reach GitHub (check your internet connection and token)"
+    set -- $(python3 - "$TMP/latest.json" "$ARCH" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+want = "_%s.deb" % sys.argv[2]
+assets = [a for a in data.get("assets", []) if a["name"].endswith(want)]
+print(data["tag_name"], assets[0]["name"] if assets else "-", assets[0]["id"] if assets else "-")
+PY
+)
+    TAG="$1"; ASSET="$2"; ASSET_ID="$3"
+    [ "$ASSET" = "-" ] && ASSET=""
+else
+    say "SofaDesk's releases are private, so sofadesk-update needs GitHub access."
+    say "Either sign in with the GitHub command (gh auth login), or save a token:"
+    say "  sofadesk-update --set-token"
+    say "How to make a token: see /usr/share/doc/sofadesk/INSTALL-LINUX.md"
+    exit 1
+fi
+
+[ -n "$ASSET" ] || die "release $TAG has no .deb for $ARCH"
+
+# sofadesk_0.1.1-1_amd64.deb -> 0.1.1-1
+NEW="${ASSET#sofadesk_}"
+NEW="${NEW%_"$ARCH".deb}"
+INSTALLED="$(dpkg-query -W -f='${Version}' sofadesk 2>/dev/null || true)"
+
+say "Installed: ${INSTALLED:-not installed}"
+say "Newest:    $NEW ($TAG)"
+
+if [ -n "$INSTALLED" ] && ! dpkg --compare-versions "$NEW" gt "$INSTALLED"; then
+    say "SofaDesk is up to date."
+    exit 0
+fi
+if [ "$CHECK_ONLY" = 1 ]; then
+    say "A newer version is available. Run: sofadesk-update"
+    exit 0
+fi
+
+say "Downloading $ASSET ..."
+if [ "$METHOD" = gh ]; then
+    gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir "$TMP" \
+        || die "download failed"
+else
+    curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" \
+        -o "$TMP/$ASSET" "$API/releases/assets/$ASSET_ID" || die "download failed"
+fi
+chmod 644 "$TMP/$ASSET"
+
+say "Installing (apt asks for your password) ..."
+sudo apt-get install -y "$TMP/$ASSET"
+say "Done. Restart SofaDesk to use the new version."

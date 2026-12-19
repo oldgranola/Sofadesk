@@ -25,7 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the .deb
-        run: packaging/linux/build-deb.sh "${{ github.run_number }}"
+        run: packaging/linux/build-deb.sh "test${{ github.run_number }}"
       - name: Check that it installs and runs
         run: |
           sudo apt-get update
@@ -33,6 +33,7 @@ jobs:
           sofadesk-desktop --version
           sofadeskd --version
           sofadesk --version
+          sofadesk-update --help
           test -f /usr/share/applications/sofadesk.desktop
           desktop-file-validate /usr/share/applications/sofadesk.desktop || true
           HOME="$(mktemp -d)" sh -c 'sofadesk-start-at-login on && sofadesk-start-at-login status | grep -q on && sofadesk-start-at-login off'
