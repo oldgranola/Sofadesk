@@ -147,3 +147,26 @@ async fn unknown_target_is_reported() {
     assert!(matches!(err, NetError::NotFound(_)));
     phone.shutdown().await;
 }
+
+/// A second copy on the same port reports PortInUse (the desktop window shows
+/// "SofaDesk is already running" for it).
+#[tokio::test(flavor = "multi_thread")]
+async fn second_copy_on_same_port_reports_port_in_use() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let quic_port = free_udp_port();
+    let config = |dir: &std::path::Path| {
+        let mut config =
+            NodeConfig::listener(dir.to_path_buf(), "Test PC".into(), DeviceKind::Desktop);
+        config.quic_port = quic_port;
+        config.discovery_port = free_udp_port();
+        config.mdns = false;
+        config
+    };
+    let _first = Node::start(config(first_dir.path())).await.unwrap();
+    match Node::start(config(second_dir.path())).await {
+        Err(NetError::PortInUse { port, .. }) => assert_eq!(port, quic_port),
+        Err(other) => panic!("expected PortInUse, got {other}"),
+        Ok(_) => panic!("the second copy started on a port that was already taken"),
+    }
+}

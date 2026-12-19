@@ -116,6 +116,31 @@ else
 fi
 chmod 644 "$TMP/$ASSET"
 
+# A copy still running would keep the network port, and the new version
+# could not start ("SofaDesk is already running"). Close it first.
+RUNNING_PATTERN='(^|/)sofadesk(-desktop|d)( |$)'
+WAS_RUNNING=0
+if pgrep -f "$RUNNING_PATTERN" >/dev/null 2>&1; then
+    WAS_RUNNING=1
+fi
+
 say "Installing (apt asks for your password) ..."
 sudo apt-get install -y "$TMP/$ASSET"
-say "Done. Restart SofaDesk to use the new version."
+
+if [ "$WAS_RUNNING" = 1 ]; then
+    say "Closing the old SofaDesk that is still running ..."
+    pkill -f "$RUNNING_PATTERN" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "$RUNNING_PATTERN" >/dev/null 2>&1 || break
+        sleep 0.5
+    done
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        say "Starting the new SofaDesk ..."
+        setsid /usr/bin/sofadesk-desktop >/dev/null 2>&1 < /dev/null &
+        say "Done."
+    else
+        say "Done. Open SofaDesk from the menu to start the new version."
+    fi
+else
+    say "Done. Open SofaDesk from the menu to start the new version."
+fi
