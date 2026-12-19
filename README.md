@@ -24,6 +24,12 @@ computer, built mainly for watching and browsing from the sofa.
   as you type, including Enter and Backspace.
 - **Open links:** paste a web link and it opens in the PC's browser.
 
+<p>
+  <img src="docs/screenshots/android-remote.png" alt="Android app: Remote tab with touchpad and browser buttons" width="240">
+  <img src="docs/screenshots/android-browser.png" alt="Android app: Browser tab with tab and page buttons and a typing box" width="240">
+  <img src="docs/screenshots/android-touchpad-settings.png" alt="Android app: Touchpad settings" width="240">
+</p>
+
 The desktop app has the same Remote tab, so one PC can control another.
 
 ![Remote tab in the desktop app: browser buttons, touchpad and typing box](docs/screenshots/desktop-remote.png)
@@ -40,6 +46,10 @@ The desktop app has the same Remote tab, so one PC can control another.
 - Choose where received files go, sort them into folders by type, or keep a
   separate folder for each device (Settings tab).
 
+<p>
+  <img src="docs/screenshots/android-send.png" alt="Android app: Send tab" width="240">
+</p>
+
 ![Send tab in the desktop app](docs/screenshots/desktop-send.png)
 
 ![Settings tab: where received files are saved](docs/screenshots/desktop-settings.png)
@@ -54,6 +64,10 @@ The desktop app has the same Remote tab, so one PC can control another.
   paired devices can control a PC or send it files.
 - The Devices tab lists paired devices with buttons to connect, open the
   remote, send, or forget a device.
+
+<p>
+  <img src="docs/screenshots/android-devices.png" alt="Android app: Devices tab with paired PCs" width="240">
+</p>
 
 ![Pairing two PCs: both windows show the same code](docs/screenshots/desktop-pairing.png)
 
@@ -72,8 +86,6 @@ The desktop app has the same Remote tab, so one PC can control another.
 
 Folder-tree sync, clipboard sharing, cloud storage (OneDrive first), media
 controls and notifications. See [Phases](#phases) below.
-
-<!-- Android screenshots go here once available. -->
 
 ## Platforms
 
