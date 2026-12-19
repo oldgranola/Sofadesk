@@ -318,6 +318,16 @@ Either way works; nothing is deleted.
 To run the tests once by hand (while enabled): **Actions** tab > **Tests** >
 **Run workflow**, or `gh workflow run Tests -R oldgranola/sofadesk`.
 
+### License check
+
+The "Tests" workflow also has a **License check** job. It uses cargo-deny to
+make sure every Rust library SofaDesk uses has a license listed in
+`deny.toml`, so the project can stay MIT OR Apache-2.0. If it fails after a
+new library is added, read that library's license before adding it to the
+list. GPL and LGPL only libraries are left out on purpose.
+
+To run it on your own PC: `cargo install cargo-deny --locked && cargo deny check licenses`
+
 ## Merging a pull request from a terminal
 
 One-time setup on Linux Mint: `sudo apt install gh`, then `gh auth login`
