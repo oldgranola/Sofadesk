@@ -5,7 +5,7 @@ computers for remote mouse and keyboard (with a focus on web browser control),
 file transfer, folder sync and cloud storage (rclone-like). It is written in
 Rust and does not depend on KDE Connect.
 
-Status: early planning. Private for now.
+Status: early development. Expect rough edges and changes between releases.
 
 Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw18bmBFhRPqUKHiLF3c1F)
 
@@ -43,3 +43,20 @@ cargo test
 ```
 
 More detail, including how to pause the automatic tests: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Security
+
+To report a security problem privately, see [SECURITY.md](SECURITY.md).
+
+## License
+
+SofaDesk is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution you intentionally
+submit for inclusion in SofaDesk, as defined in the Apache-2.0 license, shall
+be dual licensed as above, without any additional terms or conditions.

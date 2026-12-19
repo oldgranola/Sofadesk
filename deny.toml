@@ -1,0 +1,31 @@
+# License check for the Rust libraries SofaDesk uses (cargo-deny).
+# Runs in the "Tests" workflow. If a new library uses a license that is not
+# listed here, the check fails and the license has to be reviewed first.
+# How to run it yourself: see docs/DEVELOPMENT.md ("License check").
+
+[graph]
+all-features = true
+
+[licenses]
+# Licenses that are fine to combine with SofaDesk's MIT OR Apache-2.0.
+# No GPL or LGPL only licenses on purpose.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "Unlicense",
+    # UniFFI (Android bridge). File-level copyleft: only applies to changes
+    # made inside UniFFI's own files.
+    "MPL-2.0",
+    # Default fonts bundled with the egui desktop window.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
