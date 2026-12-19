@@ -368,8 +368,14 @@ impl App {
             ui.label(egui::RichText::new("Not connected to any device").weak());
         } else {
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new("\u{25cf}").color(egui::Color32::from_rgb(40, 160, 70)),
+                // Drawn as a circle: the built-in fonts have no "●" character.
+                let size = ui.text_style_height(&egui::TextStyle::Body);
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    size * 0.3,
+                    egui::Color32::from_rgb(40, 160, 70),
                 );
                 ui.label(egui::RichText::new(format!("Connected: {}", names.join(", "))).strong());
             });
