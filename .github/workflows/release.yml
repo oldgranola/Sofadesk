@@ -61,6 +61,7 @@ jobs:
           sofadesk-desktop --version
           sofadeskd --version
           sofadesk --version
+          sofadesk-update --help
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -175,6 +176,7 @@ jobs:
           **Linux (Debian, Ubuntu, Linux Mint 21.3 and newer):** download the \`.deb\` and run
           \`sudo apt install ./sofadesk_${VERSION}-1_amd64.deb\` in the folder you saved it to.
           Installing a newer .deb the same way updates SofaDesk and keeps your pairings.
+          Already have SofaDesk 0.1.1 or newer? Just run \`sofadesk-update\`.
 
           **Windows 10 and 11:** download \`SofaDesk-Setup-${VERSION}.exe\` and run it. If Windows says
           "Windows protected your PC", click More info, then Run anyway (the installer is not code-signed yet).

@@ -18,7 +18,7 @@ as before; they are separate from releases.
 
 ## Steps
 
-### 1. Set the new version (skip for the very first release, 0.1.0)
+### 1. Set the new version
 
 The version lives in one place: `version = "..."` under `[workspace.package]`
 in `Cargo.toml`. Changing it also needs `Cargo.lock` refreshed, so do it on a
@@ -84,6 +84,13 @@ Releases page and offers updates: add the app with the URL
 `https://github.com/oldgranola/sofadesk`, and, while the repository is
 private, a GitHub personal access token (fine-grained, read-only access to
 this repository's Contents) in Obtainium's GitHub settings.
+
+## Updating SofaDesk on Linux
+
+`sofadesk-update` (in the .deb since 0.1.1) installs the newest release from
+the command line. Setup and GitHub access: docs/INSTALL-LINUX.md, "Updating
+from the command line". Release .debs are `<version>-1`; test builds are
+`<version>~testN`, which apt always sorts below the release.
 
 ## Downloads from a private repository
 
