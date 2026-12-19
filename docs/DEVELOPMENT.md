@@ -291,6 +291,24 @@ cd ~/Projects/sofadesk && android/build-rust.sh && cd android && ./gradlew assem
 
 The APK is then in `android/app/build/outputs/apk/debug/`.
 
+## The app icon
+
+The icon (black love seat with a blue mouse pointer) lives in `assets/icon/`:
+
+- `sofadesk.svg` is the master drawing. Everything else is made from it.
+- `png/` holds sizes 16 to 512 px (Linux menu and panel, desktop window).
+- `sofadesk.ico` is the Windows icon, built into `sofadesk-desktop.exe` by
+  `crates/desktop/build.rs` and used for the installer.
+- The Android launcher icon is
+  `android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png` on a
+  white background (`res/mipmap-anydpi/ic_launcher.xml`).
+
+After changing the SVG, remake the other files and commit them:
+
+```
+pip install cairosvg pillow && python3 assets/icon/make-icons.py
+```
+
 ## Where things are documented
 
 - **Pull requests** carry the record of each change: what it does, how to try

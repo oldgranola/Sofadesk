@@ -37,6 +37,8 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=SofaDesk
 UninstallDisplayIcon={app}\sofadesk-desktop.exe
+; Icon of the installer itself (the app icon is built into sofadesk-desktop.exe).
+SetupIconFile=..\..\assets\icon\sofadesk.ico
 ; Close a running SofaDesk before replacing its files.
 CloseApplications=force
 RestartApplications=no
