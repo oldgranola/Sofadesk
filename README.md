@@ -7,8 +7,6 @@ Rust and does not depend on KDE Connect.
 
 Status: early development. Expect rough edges and changes between releases.
 
-Design overview: [Connector suite design overview](https://claude.ai/artifact/Sw18bmBFhRPqUKHiLF3c1F)
-
 ## Layout
 
 | Folder | What it is |
