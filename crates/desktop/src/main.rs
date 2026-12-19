@@ -59,7 +59,15 @@ fn main() -> eframe::Result {
             .with_title("SofaDesk")
             .with_app_id("sofadesk")
             .with_inner_size([520.0, 640.0])
-            .with_min_inner_size([380.0, 420.0]),
+            .with_min_inner_size([380.0, 420.0])
+            // Title bar, taskbar and Alt+Tab icon. (On Wayland the desktop
+            // takes it from the installed sofadesk.desktop entry instead.)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../assets/icon/png/256.png"
+                ))
+                .expect("built-in icon is a valid PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native(

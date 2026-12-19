@@ -36,6 +36,12 @@ strip "$STAGE/usr/bin/sofadesk-desktop" "$STAGE/usr/bin/sofadeskd" "$STAGE/usr/b
 sed "s|@BIN@|/usr/bin/sofadesk-desktop|" crates/desktop/sofadesk.desktop \
   > "$STAGE/usr/share/applications/sofadesk.desktop"
 chmod 644 "$STAGE/usr/share/applications/sofadesk.desktop"
+# App icon, in every size the menu, panel and window switcher ask for.
+for SIZE in 16 24 32 48 64 128 256 512; do
+  install -D -m 644 "assets/icon/png/$SIZE.png" \
+    "$STAGE/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps/sofadesk.png"
+done
+install -D -m 644 assets/icon/sofadesk.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/sofadesk.svg"
 install -m 644 docs/INSTALL-LINUX.md "$STAGE/usr/share/doc/sofadesk/"
 
 SIZE_KB="$(du -sk "$STAGE/usr" | cut -f1)"
