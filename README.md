@@ -7,6 +7,102 @@ Rust and does not depend on KDE Connect.
 
 Status: early development. Expect rough edges and changes between releases.
 
+## Features
+
+### Phone as a remote for your PC
+
+The Android app turns your phone into a touchpad and keyboard for your
+computer, built mainly for watching and browsing from the sofa.
+
+- **Touchpad:** drag to move the pointer, tap to click, two-finger tap to right-click, two fingers to scroll,
+  with Left and Right buttons. Tap action, scroll direction and speeds are
+  adjustable under Touchpad settings.
+- **Browser buttons:** one tap for Back, Forward, Esc, full screen (F11),
+  zoom in and out, the screen magnifier lens, new tab, close tab, next and
+  previous tab, reload, the address bar, and Page Up / Page Down.
+- **Live typing:** type on the phone keyboard and the letters appear on the PC
+  as you type, including Enter and Backspace.
+- **Open links:** paste a web link and it opens in the PC's browser.
+
+<p>
+  <img src="docs/screenshots/android-remote.png" alt="Android app: Remote tab with touchpad and browser buttons" width="240">
+  <img src="docs/screenshots/android-browser.png" alt="Android app: Browser tab with tab and page buttons and a typing box" width="240">
+  <img src="docs/screenshots/android-touchpad-settings.png" alt="Android app: Touchpad settings" width="240">
+</p>
+
+The desktop app has the same Remote tab, so one PC can control another.
+
+![Remote tab in the desktop app: browser buttons, touchpad and typing box](docs/screenshots/desktop-remote.png)
+
+### Send files and text
+
+- Send files from the phone to the PC, from the PC to the phone, and between
+  PCs, all from inside the SofaDesk app (no Share menu needed). On Android,
+  "Share to SofaDesk" from other apps works too.
+- Send a short text or note; it is saved as a text file on the other device.
+  A web link opens in the other device's browser instead.
+- The receiving device asks before accepting a file, with an "always accept
+  from this device" option.
+- Choose where received files go, sort them into folders by type, or keep a
+  separate folder for each device (Settings tab).
+
+<p>
+  <img src="docs/screenshots/android-send.png" alt="Android app: Send tab" width="240">
+</p>
+
+![Send tab in the desktop app](docs/screenshots/desktop-send.png)
+
+![Settings tab: where received files are saved](docs/screenshots/desktop-settings.png)
+
+### Pairing and devices
+
+- Devices on the same network find each other automatically; you can also
+  type an IP address.
+- Pairing shows the same 6-digit code on both devices, so you can check you
+  are pairing with the right one. Phone to PC and PC to PC both work.
+- Connections are encrypted end to end. Each device has its own key, and only
+  paired devices can control a PC or send it files.
+- The Devices tab lists paired devices with buttons to connect, open the
+  remote, send, or forget a device.
+
+<p>
+  <img src="docs/screenshots/android-devices.png" alt="Android app: Devices tab with paired PCs" width="240">
+</p>
+
+![Pairing two PCs: both windows show the same code](docs/screenshots/desktop-pairing.png)
+
+![Devices tab on two paired PCs](docs/screenshots/desktop-devices.png)
+
+### Desktop app and installers
+
+- One window with Devices, Remote, Send, Activity (a log of what happened)
+  and Settings tabs. It runs the background service that receives files and
+  performs remote input.
+- Installers: a `.deb` for Linux (Debian, Ubuntu, Linux Mint), a setup `.exe`
+  for Windows, and an `.apk` for Android. A `sofadesk` command-line tool
+  is included in the Linux package for scripting.
+
+### Coming later
+
+Folder-tree sync, clipboard sharing, cloud storage (OneDrive first), media
+controls and notifications. See [Phases](#phases) below.
+
+## Platforms
+
+| Platform | Status |
+| --- | --- |
+| Linux (X11) | Works. Wayland desktops can run the app, but remote mouse and keyboard may not work yet. |
+| Windows | Works (installer on the Releases page). |
+| Android | Works. |
+| macOS | Not supported yet. |
+| iPhone and iPad (iOS) | Not supported yet. |
+
+**Help wanted on Apple devices.** macOS and iOS apps are planned but need
+someone who can build and test on their own Mac, iPhone or iPad. If that is
+you, please start a conversation in
+[Discussions](https://github.com/oldgranola/sofadesk/discussions) first, so we
+can agree on the approach before any code is written.
+
 ## Layout
 
 | Folder | What it is |
@@ -41,6 +137,18 @@ cargo test
 ```
 
 More detail, including how to pause the automatic tests: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Contributing
+
+Contributions are welcome. Please **open an issue before starting a pull
+request**, so we can agree on the change first. For larger ideas or
+questions, use [Discussions](https://github.com/oldgranola/sofadesk/discussions).
+
+**AI-assisted code is welcome.** Much of SofaDesk itself was written with AI
+help. If you use AI tools, please say so in your pull request, make sure you
+understand every line you submit, test it on a real device, and be ready to
+answer questions about it. You are responsible for the code, whoever or
+whatever wrote it.
 
 ## Security
 
