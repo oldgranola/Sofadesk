@@ -146,19 +146,30 @@ rm ~/.config/autostart/sofadesk.desktop
 
 ## SofaDesk on Windows
 
-Windows 11 is the target; Windows 10 works too. GitHub builds a Windows zip
-for every pull request (the "Windows" workflow, `.github/workflows/windows.yml`),
-after running the lint and tests on Windows.
+Windows 11 is the target; Windows 10 works too. Official versions come as an
+installer on the [Releases page](https://github.com/oldgranola/sofadesk/releases).
+GitHub also builds a test installer for every pull request (the "Windows"
+workflow, `.github/workflows/windows.yml`), after running the lint and tests
+on Windows. The installer recipe is `packaging/windows/sofadesk.iss`
+(Inno Setup), built by `packaging/windows/build-installer.ps1`.
 
-1. Open the pull request > **Checks** > **Windows** > **Summary**, and
-   download **sofadesk-windows** under Artifacts.
-2. Unzip it anywhere, for example into `Documents\SofaDesk`.
-3. Double-click `sofadesk-desktop.exe`. The first time:
-   - "Windows protected your PC": click **More info**, then **Run anyway**
-     (test builds are not signed yet).
-   - Windows Firewall asks about network access: allow **Private networks**,
-     or the phone can't find the PC.
-4. Pair the phone as on Linux. Received files go to `Downloads\SofaDesk`.
+1. Download `SofaDesk-Setup-<version>.exe` from the Releases page, or for a
+   test build: pull request > **Checks** > **Windows** > **Summary** >
+   **sofadesk-windows-installer** under Artifacts (it arrives as a zip; open
+   it and take out the .exe).
+2. Run it. "Windows protected your PC": click **More info**, then
+   **Run anyway** (the installer is not code-signed yet). Windows then asks
+   for permission to make changes: click **Yes**.
+3. Optional ticks: a desktop icon, and "Start SofaDesk when I sign in".
+   The installer also adds the firewall rule (private networks) so the phone
+   can find the PC, a Start menu entry, and an uninstaller in
+   Settings > Apps.
+4. Pair the phone as on Linux. Received files go to `Downloads\SofaDesk`
+   unless changed in the Settings tab.
+
+**Updating:** run the newer installer. It closes SofaDesk if it is running,
+replaces the program, and keeps pairings and settings (they live in
+`%APPDATA%\sofadesk`, which uninstalling also leaves in place).
 
 **Lens and zoom on Windows** use Windows' built-in Magnifier, with no
 AutoHotkey or PowerToys:
@@ -170,10 +181,6 @@ AutoHotkey or PowerToys:
 - Magnifier's full-screen view follows the mouse pointer, including when the
   phone moves it. Its step size is Magnifier's own setting (Settings >
   Accessibility > Magnifier > Zoom increment).
-
-To start SofaDesk at sign-in: Windows+R, type `shell:startup`, Enter, and put
-a shortcut to `sofadesk-desktop.exe` in that folder. The zip's `README.txt`
-repeats these steps.
 
 ## The Android app
 
@@ -291,7 +298,7 @@ request and every change to `main`: formatting check, lint, then tests. The
 alongside it; pause or restart it the same way, using the name `"Android APK"`
 (for example `gh workflow disable "Android APK" -R oldgranola/sofadesk`).
 The "Windows" workflow (`.github/workflows/windows.yml`) tests on Windows and
-builds the Windows zip; pause or restart it the same way with the name
+builds the Windows installer; pause or restart it the same way with the name
 `Windows`.
 
 ### Pausing automatic tests

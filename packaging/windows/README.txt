@@ -1,20 +1,29 @@
-SofaDesk for Windows (test build)
+SofaDesk for Windows
 
-sofadesk-desktop.exe  The SofaDesk window. Double-click this one.
+SofaDesk is in the Start menu. Its files:
+sofadesk-desktop.exe  The SofaDesk window (the Start menu entry opens this).
 sofadeskd.exe         The same service without a window (for a terminal).
 sofadesk.exe          The command-line tool (pair, send, press, ...).
 
-First start
-- Windows may say "Windows protected your PC": click More info, then Run anyway.
-  (These test builds are not signed yet.)
-- Windows Firewall asks whether SofaDesk may use the network: allow it on
-  Private networks, or the phone can't find this PC.
+Updating
+Download the newer SofaDesk-Setup-<version>.exe from the Releases page
+(https://github.com/oldgranola/sofadesk/releases) and run it. It closes
+SofaDesk, replaces it, and keeps your pairings and settings.
 
-Received files go to Downloads\SofaDesk.
+Uninstalling
+Settings > Apps > Installed apps > SofaDesk > Uninstall. Pairings and
+settings stay in %APPDATA%\sofadesk in case you install again.
+
+Network
+The installer allows SofaDesk through Windows Firewall on Private networks.
+If your home Wi-Fi is set to Public, the phone can't find this PC: set the
+network to Private (Settings > Network & internet > Wi-Fi > your network).
+
+Received files go to Downloads\SofaDesk unless changed in the Settings tab.
 
 Lens and zoom buttons use Windows' built-in Magnifier: Lens opens and closes
 it, Zoom in/out change its zoom (while it is closed, they set the zoom it
 opens with). No AutoHotkey or PowerToys needed.
 
-To start SofaDesk when you sign in: press Windows+R, type shell:startup,
-press Enter, and put a shortcut to sofadesk-desktop.exe in that folder.
+Start when you sign in: tick the box in the installer (run it again to
+change it).
