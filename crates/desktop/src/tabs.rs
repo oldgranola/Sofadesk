@@ -330,29 +330,37 @@ impl App {
         }
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.typing)
-                    .hint_text("Type here; a web link opens in its browser")
-                    .desired_width(ui.available_width() - 170.0),
-            );
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Send").clicked() || enter) && !self.typing.trim().is_empty() {
-                let text = std::mem::take(&mut self.typing);
-                if is_web_link(&text) {
-                    open = Some(text.trim().to_string());
-                } else {
-                    events.push(InputEvent::Text(text));
+        // Buttons are laid out first, from the right edge, so they always fit;
+        // the typing box then takes whatever width is left.
+        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(
+            row,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                for (label, keys) in [("Backspace", "backspace"), ("Enter", "enter")] {
+                    if ui.button(label).clicked()
+                        && let Ok(shortcut) = keys.parse()
+                    {
+                        events.push(InputEvent::Shortcut(shortcut));
+                    }
                 }
-            }
-            for (label, keys) in [("Enter", "enter"), ("Backspace", "backspace")] {
-                if ui.button(label).clicked()
-                    && let Ok(shortcut) = keys.parse()
-                {
-                    events.push(InputEvent::Shortcut(shortcut));
+                let send = ui.button("Send").clicked();
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.typing)
+                        .hint_text("Type here; a web link opens in its browser")
+                        .desired_width(ui.available_width()),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (send || enter) && !self.typing.trim().is_empty() {
+                    let text = std::mem::take(&mut self.typing);
+                    if is_web_link(&text) {
+                        open = Some(text.trim().to_string());
+                    } else {
+                        events.push(InputEvent::Text(text));
+                    }
                 }
-            }
-        });
+            },
+        );
 
         if let Some(host) = &self.host {
             for event in events {

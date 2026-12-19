@@ -5155,7 +5155,7 @@ dependencies = [
 
 [[package]]
 name = "sofadesk-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "gethostname",
@@ -5165,7 +5165,7 @@ dependencies = [
 
 [[package]]
 name = "sofadesk-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blake3",
  "ciborium",
@@ -5183,7 +5183,7 @@ dependencies = [
 
 [[package]]
 name = "sofadesk-desktop"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "eframe",
@@ -5198,7 +5198,7 @@ dependencies = [
 
 [[package]]
 name = "sofadesk-mobile"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "iroh",
  "sofadesk-core",
@@ -5210,7 +5210,7 @@ dependencies = [
 
 [[package]]
 name = "sofadesk-service"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "enigo",
