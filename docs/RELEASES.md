@@ -13,7 +13,7 @@ as before; they are separate from releases.
 | System  | File                              | Status        |
 |---------|-----------------------------------|---------------|
 | Linux   | `sofadesk_<version>-1_amd64.deb`  | ready         |
-| Windows | installer `.exe`                  | coming next   |
+| Windows | `SofaDesk-Setup-<version>.exe`    | ready         |
 | Android | signed `.apk`                     | coming next   |
 
 ## Steps

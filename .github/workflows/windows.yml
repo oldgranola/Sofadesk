@@ -1,6 +1,6 @@
-# Windows: lint and test on Windows, then build the Windows zip.
-# Runs on every pull request and every change to main; the zip is attached
-# to the run as "sofadesk-windows".
+# Windows: lint and test on Windows, then build the Windows installer.
+# Runs on every pull request and every change to main; the installer is
+# attached to the run as "sofadesk-windows-installer".
 # To pause or restart, see docs/DEVELOPMENT.md ("Pausing automatic tests").
 name: Windows
 
@@ -33,16 +33,12 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test --all
-      - name: Build
-        run: cargo build --release -p sofadesk-desktop -p sofadesk-service -p sofadesk-cli
-      - name: Put the files together
+      - name: Build the installer
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force sofadesk-windows | Out-Null
-          Copy-Item target/release/sofadesk-desktop.exe, target/release/sofadeskd.exe, target/release/sofadesk.exe sofadesk-windows/
-          Copy-Item packaging/windows/README.txt sofadesk-windows/
+        run: packaging/windows/build-installer.ps1 -Suffix "test${{ github.run_number }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: sofadesk-windows
-          path: sofadesk-windows
+          name: sofadesk-windows-installer
+          path: target/installer/*.exe
+          if-no-files-found: error
           retention-days: 30

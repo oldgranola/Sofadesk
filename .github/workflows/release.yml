@@ -66,9 +66,28 @@ jobs:
           path: target/deb/*.deb
           if-no-files-found: error
 
+  windows:
+    name: Windows installer
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Build the installer
+        shell: pwsh
+        run: packaging/windows/build-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: target/installer/*.exe
+          if-no-files-found: error
+
   publish:
     name: Publish the release
-    needs: [version, linux]
+    needs: [version, linux, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -91,6 +110,10 @@ jobs:
           **Linux (Debian, Ubuntu, Linux Mint 21.3 and newer):** download the \`.deb\` and run
           \`sudo apt install ./sofadesk_${VERSION}-1_amd64.deb\` in the folder you saved it to.
           Installing a newer .deb the same way updates SofaDesk and keeps your pairings.
+
+          **Windows 10 and 11:** download \`SofaDesk-Setup-${VERSION}.exe\` and run it. If Windows says
+          "Windows protected your PC", click More info, then Run anyway (the installer is not code-signed yet).
+          To update, run the newer installer: it replaces the old version and keeps your pairings and settings.
           NOTES
           gh release create "${GITHUB_REF_NAME}" files/* \
             --repo "${GITHUB_REPOSITORY}" \
