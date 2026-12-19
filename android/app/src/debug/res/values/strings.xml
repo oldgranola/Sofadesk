@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test builds are a separate app, named so it can't be mixed up with the official one. -->
+<resources>
+    <string name="app_name">SofaDesk Test</string>
+    <string name="share_label">SofaDesk Test: send to PC</string>
+</resources>

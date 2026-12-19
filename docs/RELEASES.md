@@ -14,7 +14,7 @@ as before; they are separate from releases.
 |---------|-----------------------------------|---------------|
 | Linux   | `sofadesk_<version>-1_amd64.deb`  | ready         |
 | Windows | `SofaDesk-Setup-<version>.exe`    | ready         |
-| Android | signed `.apk`                     | coming next   |
+| Android | `SofaDesk-<version>.apk`          | ready (needs the key secrets below) |
 
 ## Steps
 
@@ -53,6 +53,37 @@ minutes), the new release is on the Releases page and marked "Latest".
 - **A build step failed:** fix it on a branch, merge, then delete and re-push
   the tag as above. If a release page was already created, delete it on the
   Releases page first.
+
+## The Android release key
+
+Official APKs are signed with a private release key. Android only installs an
+update if it is signed with the same key as the installed app, so **if the key
+is lost, the app can never be updated again, only uninstalled and installed
+fresh.** Keep a backup copy offline (USB stick, password manager).
+
+- Key file: `sofadesk-release.p12` (PKCS12), alias `sofadesk`, owner
+  "John Marken", valid until 2054.
+- The Release workflow reads it from four repository secrets
+  (Settings > Secrets and variables > Actions):
+  `ANDROID_KEYSTORE_BASE64` (the key file in base64, one line),
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`sofadesk`),
+  `ANDROID_KEY_PASSWORD` (same as the keystore password).
+- Without them, a tag release stops with an error, and pull request checks
+  build an unsigned APK only.
+- To make the base64 line again from the key file:
+  `base64 -w0 sofadesk-release.p12`
+
+The version code of a release comes from the version: 0.2.0 is 2000, 1.4.3 is
+1004003. It always goes up with the version, so each release is an update.
+
+## Updating the phone app
+
+Download the new APK from the Releases page on the phone (signed in to
+GitHub) and tap it. Or use the free **Obtainium** app, which watches the
+Releases page and offers updates: add the app with the URL
+`https://github.com/oldgranola/sofadesk`, and, while the repository is
+private, a GitHub personal access token (fine-grained, read-only access to
+this repository's Contents) in Obtainium's GitHub settings.
 
 ## Downloads from a private repository
 

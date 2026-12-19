@@ -5,6 +5,11 @@ shared Rust core, packaged by `crates/mobile` and called through UniFFI.
 
 Phase 1 focus: remote web browser control.
 
+**Install:** the official app is `SofaDesk-<version>.apk` on the
+[Releases page](https://github.com/oldgranola/sofadesk/releases). Pull
+request builds are a separate app, "SofaDesk Test". See docs/RELEASES.md for
+updating and the release key.
+
 - **Devices screen:** finds PCs and phones running SofaDesk on the same Wi-Fi
   (mDNS plus a UDP search; you can also type an IP address), connects, and
   forgets paired devices. Tapping a phone pairs with it.
