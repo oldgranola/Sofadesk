@@ -51,6 +51,12 @@ pub enum NetError {
     Codec(#[from] CodecError),
     #[error("could not start networking: {0}")]
     Start(String),
+    /// The QUIC port could not be bound, most likely because another copy of
+    /// SofaDesk (window, `sofadeskd` or `sofadesk listen`) is already running.
+    #[error(
+        "could not start networking: {detail}; is port {port} already in use, for example by another `sofadesk listen`?"
+    )]
+    PortInUse { port: u16, detail: String },
     #[error("could not connect: {0}")]
     Connect(String),
     #[error("the connection failed: {0}")]
@@ -203,10 +209,10 @@ impl Node {
             if config.quic_port == 0 {
                 NetError::Start(e.to_string())
             } else {
-                NetError::Start(format!(
-                    "{e}; is port {} already in use, for example by another `sofadesk listen`?",
-                    config.quic_port
-                ))
+                NetError::PortInUse {
+                    port: config.quic_port,
+                    detail: e.to_string(),
+                }
             }
         })?;
 

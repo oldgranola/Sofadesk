@@ -51,7 +51,12 @@ sofadesk-update
 
 It checks the newest release on GitHub, and if it is newer than what you have,
 downloads it and installs it with apt (asking for your password). Pairings
-are kept. `sofadesk-update --check` only checks.
+are kept. If SofaDesk is running, it closes the old copy after installing and
+starts the new one. `sofadesk-update --check` only checks.
+
+If SofaDesk ever says **"SofaDesk is already running"**, an older copy is
+still open (for example after installing a .deb by double-clicking it).
+Close it, or run `pkill -f sofadesk-desktop`, then open SofaDesk again.
 
 **GitHub access (needed while the repository is private).** One of these, once:
 

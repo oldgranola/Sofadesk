@@ -19,7 +19,9 @@ use clap::Parser;
 use eframe::egui;
 use sofadesk_core::identity::{self, DeviceId};
 use sofadesk_core::message::DeviceKind;
-use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig, PeerInfo};
+use sofadesk_core::net::{
+    DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NetError, NodeConfig, PeerInfo,
+};
 use sofadesk_service::{Event, Host, HostConfig, PairPrompt, SaveRules, human_size, is_wayland};
 
 /// How many activity lines to keep.
@@ -88,7 +90,7 @@ struct App {
     runtime: tokio::runtime::Runtime,
     host: Option<Host>,
     /// Why the service did not start, if it did not.
-    start_error: Option<String>,
+    start_error: Option<StartError>,
     dry_run: bool,
     events: mpsc::Receiver<Event>,
     prompts: VecDeque<PairPrompt>,
@@ -475,7 +477,16 @@ impl App {
                     let _ = open::that_detached(dir);
                 }
             }
-            (None, Some(error)) => {
+            (None, Some(StartError::AlreadyRunning(port))) => {
+                ui.colored_label(ui.visuals().error_fg_color, "SofaDesk is already running.");
+                ui.label(format!(
+                    "Another SofaDesk (an open window, sofadeskd, or an older version still \
+                     running after an update) is using its network port {port}. \
+                     Close the other one, then open SofaDesk again."
+                ));
+                ui.label(ALREADY_RUNNING_HINT);
+            }
+            (None, Some(StartError::Other(error))) => {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
                     format!("SofaDesk could not start: {error}"),
@@ -597,11 +608,33 @@ impl Drop for App {
 }
 
 /// Starts the service and forwards its events to the window, waking it up.
+/// Why the service could not start, as shown at the top of the window.
+#[derive(Debug)]
+enum StartError {
+    /// The network port is taken, most likely by another copy of SofaDesk.
+    AlreadyRunning(u16),
+    Other(String),
+}
+
+impl From<String> for StartError {
+    fn from(text: String) -> Self {
+        StartError::Other(text)
+    }
+}
+
+/// How to close the other copy, shown with [`StartError::AlreadyRunning`].
+#[cfg(windows)]
+const ALREADY_RUNNING_HINT: &str = "Find the other SofaDesk window in the taskbar and close it, \
+     or end sofadesk-desktop.exe or sofadeskd.exe in Task Manager (Ctrl+Shift+Esc).";
+#[cfg(not(windows))]
+const ALREADY_RUNNING_HINT: &str = "If you can't find it, this closes every running copy \
+     (type it in a terminal): pkill -f sofadesk-desktop";
+
 async fn start(
     args: Args,
     ui_tx: mpsc::Sender<Event>,
     ctx: egui::Context,
-) -> Result<(Host, PathBuf), String> {
+) -> Result<(Host, PathBuf), StartError> {
     let dir = match args.config_dir {
         Some(d) => d,
         None => identity::default_settings_dir().map_err(|e| e.to_string())?,
@@ -623,7 +656,10 @@ async fn start(
         dry_run: args.dry_run,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let host = Host::start(config, tx).await.map_err(|e| e.to_string())?;
+    let host = Host::start(config, tx).await.map_err(|e| match e {
+        NetError::PortInUse { port, .. } => StartError::AlreadyRunning(port),
+        e => StartError::Other(e.to_string()),
+    })?;
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             if ui_tx.send(event).is_err() {
