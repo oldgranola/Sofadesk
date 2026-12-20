@@ -5,7 +5,7 @@ use sofadesk_core::identity::DeviceId;
 use sofadesk_core::message::{ButtonAction, DeviceKind, InputEvent, MouseButton};
 use sofadesk_core::net::{FoundVia, PeerInfo};
 use sofadesk_core::presets::default_buttons;
-use sofadesk_service::{Connected, SaveRules};
+use sofadesk_service::{Connected, SaveRules, human_size};
 
 use crate::{App, ago, kind_label};
 
@@ -377,30 +377,45 @@ impl App {
 
     /// Send: files, text and links to the chosen device.
     pub(crate) fn send_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(link) = self.device_picker(ui, false) else {
+        let link = self.device_picker(ui, false);
+        if link.is_none() {
             ui.add_space(8.0);
             ui.label(
                 "No paired device is connected. Connect to a PC on the Devices tab, or open \
                  SofaDesk on your phone so it connects.",
             );
+        }
+        let busy = self.picking || self.batch.is_some();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let label = if self.to_send.is_empty() {
+                "Add files..."
+            } else {
+                "Add more files..."
+            };
+            if ui
+                .add_enabled(!busy, egui::Button::new(label))
+                .on_hover_text("Choose files on this PC (any folder or mounted drive)")
+                .clicked()
+            {
+                self.pick_files();
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "Tip: hold Ctrl or Shift in the file window to pick several at once. \
+                 You can also drag files onto this window.",
+            )
+            .small(),
+        );
+        self.files_to_send(ui, link.as_ref(), busy);
+        self.batch_progress(ui);
+
+        let Some(link) = link else {
             self.transfer_list(ui);
             return;
         };
         let is_phone = matches!(link.kind, Some(DeviceKind::Phone | DeviceKind::Tablet));
-        ui.add_space(6.0);
-        let busy = self.picking || self.sending.is_some();
-        if ui
-            .add_enabled(!busy, egui::Button::new("Send files..."))
-            .on_hover_text("Choose files on this PC (any folder or mounted drive)")
-            .clicked()
-        {
-            self.pick_files(link.session_id, &link.who.clone());
-        }
-        if let Some((name, who, fraction)) = &self.sending {
-            ui.label(format!("Sending {name} to {who}"));
-            ui.add(egui::ProgressBar::new(*fraction).show_percentage());
-        }
-
         ui.add_space(8.0);
         ui.label("Text or a web link:");
         ui.add(
@@ -427,11 +442,9 @@ impl App {
         if send_text {
             match write_text_file(&text) {
                 Ok(path) => {
-                    if let Some(host) = &self.host {
-                        let _runtime = self.runtime.enter();
-                        host.send_files(link.session_id, vec![path]);
+                    if self.start_send(link.session_id, &link.who, vec![path]) {
+                        self.note_text.clear();
                     }
-                    self.note_text.clear();
                 }
                 Err(e) => self.note(format!("Could not prepare the text: {e}"), true),
             }
@@ -445,6 +458,186 @@ impl App {
         }
         ui.add_space(8.0);
         self.transfer_list(ui);
+    }
+
+    /// The "Files to send" list, with remove buttons and Send.
+    fn files_to_send(&mut self, ui: &mut egui::Ui, link: Option<&Connected>, busy: bool) {
+        if self.to_send.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Files to send").strong());
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("files-to-send")
+            .max_height(150.0)
+            .show(ui, |ui| {
+                for (i, (path, size)) in self.to_send.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("\u{2715}").small())
+                            .on_hover_text("Take this file off the list")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        ui.label(format!("{name}  ({})", human_size(*size)))
+                            .on_hover_text(path.display().to_string());
+                    });
+                }
+            });
+        if let Some(i) = remove {
+            self.to_send.remove(i);
+        }
+        let n = self.to_send.len();
+        let mut send = false;
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            let label = if n == 1 {
+                "Send 1 file".to_string()
+            } else {
+                format!("Send {n} files")
+            };
+            let hover = match link {
+                Some(l) => format!("Send to {}", l.who),
+                None => "Connect a device first".to_string(),
+            };
+            send = ui
+                .add_enabled(!busy && link.is_some(), egui::Button::new(label))
+                .on_hover_text(hover)
+                .on_disabled_hover_text("Connect a device first, or wait for this batch")
+                .clicked();
+            clear = ui.add_enabled(!busy, egui::Button::new("Clear")).clicked();
+        });
+        if clear {
+            self.to_send.clear();
+        }
+        if let (true, Some(link)) = (send, link) {
+            let files: Vec<_> = self.to_send.iter().map(|(p, _)| p.clone()).collect();
+            if self.start_send(link.session_id, &link.who, files) {
+                self.to_send.clear();
+            }
+        }
+    }
+
+    /// "File 2 of 5" with a bar for the file and one for the whole batch.
+    fn batch_progress(&self, ui: &mut egui::Ui) {
+        let Some(b) = &self.batch else { return };
+        ui.add_space(6.0);
+        if b.index == 0 {
+            ui.label(format!("Starting to send to {}...", b.who));
+            return;
+        }
+        ui.label(format!("File {} of {}: {}", b.index, b.count, b.name));
+        ui.add(egui::ProgressBar::new(b.file_fraction()).show_percentage());
+        if b.waiting {
+            ui.label(
+                egui::RichText::new(format!("Waiting for {} to confirm it arrived...", b.who))
+                    .small(),
+            );
+        }
+        if b.count > 1 {
+            ui.label(egui::RichText::new("All files").small());
+            ui.add(egui::ProgressBar::new(b.total_fraction()).show_percentage());
+        }
+    }
+
+    /// Under the tabs on every tab: how the last batch went (until closed),
+    /// a small bar while sending, and one while receiving.
+    pub(crate) fn status_strips(&mut self, ui: &mut egui::Ui) {
+        let mut close = false;
+        if let Some(banner) = &self.banner {
+            let (fill, text) = if banner.ok {
+                (
+                    egui::Color32::from_rgb(0xDF, 0xF3, 0xE0),
+                    egui::Color32::from_rgb(0x1B, 0x5E, 0x20),
+                )
+            } else {
+                (ui.visuals().extreme_bg_color, ui.visuals().error_fg_color)
+            };
+            egui::Frame::new()
+                .fill(fill)
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&banner.text).color(text).strong());
+                            for line in &banner.details {
+                                ui.label(egui::RichText::new(line).color(text).small());
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                            close = ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("\u{2715}").color(text))
+                                        .frame(false),
+                                )
+                                .on_hover_text("Close")
+                                .clicked();
+                        });
+                    });
+                });
+        }
+        if close {
+            self.banner = None;
+        }
+        if let Some(b) = &self.batch
+            && self.tab != Tab::Send
+            && b.index > 0
+        {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Sending file {} of {} to {}",
+                    b.index, b.count, b.who
+                ))
+                .small(),
+            );
+            ui.add(egui::ProgressBar::new(b.total_fraction()).desired_height(6.0));
+        }
+        if let Some((name, who, fraction)) = &self.receiving {
+            ui.label(egui::RichText::new(format!("Receiving {name} from {who}")).small());
+            ui.add(egui::ProgressBar::new(*fraction).show_percentage());
+        }
+    }
+
+    /// Files dragged onto the window go on the "Files to send" list; while
+    /// they hover, says so.
+    pub(crate) fn dropped_files(&mut self, ctx: &egui::Context) {
+        let (hovering, dropped): (bool, Vec<std::path::PathBuf>) = ctx.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect(),
+            )
+        });
+        if !dropped.is_empty() {
+            self.add_files(dropped);
+            self.tab = Tab::Send;
+        }
+        if hovering {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("drop-files"),
+            ));
+            let rect = ctx.content_rect();
+            painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drop to add to Files to send",
+                egui::FontId::proportional(20.0),
+                egui::Color32::WHITE,
+            );
+        }
     }
 
     /// Files sent and received, newest first.

@@ -134,6 +134,7 @@ async fn show(event: Event) {
         Event::Receiving { who, name, size } => {
             println!("Receiving \"{name}\" ({}) from {who}...", human_size(size))
         }
+        Event::ReceiveProgress { .. } => {}
         Event::Saved { who, path } => println!("Saved {} (from {who})", path.display()),
         Event::NotSaved { who, error } => eprintln!("A file from {who} was not saved: {error}"),
         Event::Opened { who, url } => println!("{who} opened {url}"),

@@ -73,6 +73,13 @@ pub enum Event {
         name: String,
         size: u64,
     },
+    /// Progress of a file being received, at most a few times a second.
+    ReceiveProgress {
+        who: String,
+        name: String,
+        received: u64,
+        total: u64,
+    },
     Saved {
         who: String,
         path: PathBuf,
@@ -296,9 +303,12 @@ impl Host {
     }
 
     /// Sends files, one after another, to a connected paired device. Returns
-    /// at once; progress and results arrive as events. Must be called inside
-    /// the tokio runtime.
-    pub fn send_files(&self, session_id: u64, files: Vec<PathBuf>) {
+    /// at once; progress and results arrive as events, one
+    /// [`Event::Sending`] and one [`Event::Sent`] or [`Event::NotSent`] per
+    /// file. Returns false (after an [`Event::Problem`]) if nothing will be
+    /// sent because the device is not connected or not paired. Must be called
+    /// inside the tokio runtime.
+    pub fn send_files(&self, session_id: u64, files: Vec<PathBuf>) -> bool {
         let shared = self.shared.clone();
         let peer = shared
             .peers
@@ -318,7 +328,7 @@ impl Host {
             let _ = shared
                 .events
                 .send(Event::Problem("that device is no longer connected".into()));
-            return;
+            return false;
         };
         if !self
             .node
@@ -330,7 +340,7 @@ impl Host {
                 "{} is not paired, so files cannot be sent to it",
                 info.who
             )));
-            return;
+            return false;
         }
         tokio::spawn(async move {
             let send = |e: Event| {
@@ -382,6 +392,7 @@ impl Host {
                 });
             }
         });
+        true
     }
 
     /// Searches the network for a few seconds; results arrive as
@@ -778,7 +789,24 @@ async fn serve(mut session: Session, session_id: u64, shared: Arc<Shared>) {
                     shared.events.clone(),
                 );
                 tokio::spawn(async move {
-                    let event = match transfer::accept_and_receive(sender, conn, offer, dir).await {
+                    let name = offer.name.clone();
+                    let mut last = std::time::Instant::now();
+                    let progress = |received: u64, total: u64| {
+                        if last.elapsed().as_millis() >= 250 || received == total {
+                            last = std::time::Instant::now();
+                            let _ = events.send(Event::ReceiveProgress {
+                                who: who.clone(),
+                                name: name.clone(),
+                                received,
+                                total,
+                            });
+                        }
+                    };
+                    let result = transfer::accept_and_receive_with_progress(
+                        sender, conn, offer, dir, progress,
+                    )
+                    .await;
+                    let event = match result {
                         Ok(path) => Event::Saved { who, path },
                         Err(e) => Event::NotSaved {
                             who,

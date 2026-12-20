@@ -97,10 +97,17 @@ same service as `sofadeskd` inside a window, so no terminal is needed:
   Forward, Esc, F11, Lens, zoom, tab buttons...), a touchpad area (drag to
   move, click, right-click, mouse wheel to scroll) and a typing box (a web
   link opens in that PC's browser instead).
-- **Send:** choose a connected device, then **Send files...** (the desktop's
-  own file picker: any folder, mounted drive or network share), **Send
-  text** (arrives as a text file) or **Open link** (PCs only). Below is a
-  list of what was sent and received.
+- **Send:** choose a connected device. **Add files...** (the desktop's own
+  file picker: any folder, mounted drive or network share; Ctrl or Shift
+  picks several) or dragging files onto the window puts them on a **Files to
+  send** list; remove any with the cross, then **Send N files**. While
+  sending it shows "File 2 of 5" with a bar for the file and one for the
+  batch, then "Waiting for (device) to confirm it arrived". When the batch
+  ends, a banner under the tabs (on every tab) says how many arrived and
+  names any that did not; it stays until closed. Also **Send text**
+  (arrives as a text file) or **Open link** (PCs only). Below is a list of
+  what was sent and received. A file arriving on this PC shows a bar under
+  the tabs.
 - **Activity:** everything that happened, newest first.
 - **Settings:** where received files are saved: the main folder, an optional
   **Sort by type** (pictures, videos, music and documents each to their own
@@ -253,8 +260,11 @@ Pairing works from either side, and between any two devices:
 
 In SofaDesk, open the **Send** tab (next to **Remote**):
 
-- **Choose files to send** opens the phone's file picker; pick one or more
-  files and they are saved in `~/Downloads/SofaDesk` on the PC.
+- **Add files** opens the phone's file picker (press and hold to pick
+  several); tap it again to add files from other folders. Remove any with
+  the cross, then tap **Send N files**. Progress shows "File 2 of 5" and a
+  small bar on every tab; at the end a pop-up message and a card say how
+  many arrived. Files are saved in `~/Downloads/SofaDesk` on the PC.
 - Type or paste a link and tap **Send** to open it in the PC's browser; other
   text is saved there as a note (`Shared text <date and time>.txt`).
 
