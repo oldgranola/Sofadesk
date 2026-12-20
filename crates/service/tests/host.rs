@@ -120,6 +120,15 @@ async fn pair_with_prompt_then_input_and_file() {
         session.send_file(&file, |_, _| {}).await.unwrap(),
         SendOutcome::Delivered
     );
+    // The window can show a bar while it arrives: the last report is "all of it".
+    let (received, total) = next(&mut events, |e| match e {
+        Event::ReceiveProgress {
+            received, total, ..
+        } if received == total => Some((received, total)),
+        _ => None,
+    })
+    .await;
+    assert_eq!((received, total), (20, 20));
     let path = next(&mut events, |e| match e {
         Event::Saved { path, .. } => Some(path),
         _ => None,
@@ -155,7 +164,7 @@ async fn pair_with_prompt_then_input_and_file() {
     assert!(connected[0].paired);
     let pc_file = pc_dir.path().join("from pc.pdf");
     std::fs::write(&pc_file, vec![7u8; 400_000]).unwrap();
-    host.send_files(connected[0].session_id, vec![pc_file]);
+    assert!(host.send_files(connected[0].session_id, vec![pc_file]));
     let offer = match tokio::time::timeout(Duration::from_secs(10), session.recv())
         .await
         .unwrap()

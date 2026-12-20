@@ -79,6 +79,58 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Files on their way to a device, sent one after another.
+struct Batch {
+    who: String,
+    count: usize,
+    /// Files started so far (1 while the first is sending).
+    index: usize,
+    /// The file sending now, its size, and bytes of it sent.
+    name: String,
+    file_size: u64,
+    file_sent: u64,
+    /// Every byte of the current file is out; the device is checking it.
+    waiting: bool,
+    total_bytes: u64,
+    /// Bytes of the files already finished.
+    done_bytes: u64,
+    arrived: usize,
+    /// "name: reason" for each file that did not arrive.
+    failed: Vec<String>,
+}
+
+impl Batch {
+    fn file_fraction(&self) -> f32 {
+        fraction(self.file_sent, self.file_size)
+    }
+
+    fn total_fraction(&self) -> f32 {
+        fraction(self.done_bytes + self.file_sent, self.total_bytes)
+    }
+
+    fn finished(&self) -> bool {
+        self.arrived + self.failed.len() >= self.count
+    }
+}
+
+/// How the last batch of files went, shown at the top of every tab until
+/// closed.
+struct Banner {
+    text: String,
+    /// Files that did not arrive, and why.
+    details: Vec<String>,
+    ok: bool,
+}
+
+/// `part` of `whole`, from 0 to 1 (1 when `whole` is 0).
+fn fraction(part: u64, whole: u64) -> f32 {
+    if whole == 0 {
+        1.0
+    } else {
+        (part as f64 / whole as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
 /// One line in the activity list.
 struct Line {
     at: Instant,
@@ -99,13 +151,19 @@ struct App {
     connected: Vec<String>,
     /// A paired device waiting for "Forget?" to be confirmed.
     confirm_forget: Option<(DeviceId, String)>,
-    /// Files chosen in the file picker, for a connection.
-    picked_tx: mpsc::Sender<(u64, Vec<PathBuf>)>,
-    picked_rx: mpsc::Receiver<(u64, Vec<PathBuf>)>,
+    /// Files chosen in the file picker, for the Send tab's list.
+    picked_tx: mpsc::Sender<Vec<PathBuf>>,
+    picked_rx: mpsc::Receiver<Vec<PathBuf>>,
     /// The file picker is open.
     picking: bool,
-    /// The file being sent now: (name, device, fraction sent).
-    sending: Option<(String, String, f32)>,
+    /// The Send tab's "Files to send" list, with each file's size.
+    to_send: Vec<(PathBuf, u64)>,
+    /// Files being sent now.
+    batch: Option<Batch>,
+    /// How the last batch went, until closed.
+    banner: Option<Banner>,
+    /// The file arriving now: (name, from whom, fraction received).
+    receiving: Option<(String, String, f32)>,
     /// Devices from the last search (None before the first one).
     found: Option<Vec<PeerInfo>>,
     searching: bool,
@@ -149,7 +207,10 @@ impl App {
             picked_tx,
             picked_rx,
             picking: false,
-            sending: None,
+            to_send: Vec::new(),
+            batch: None,
+            banner: None,
+            receiving: None,
             found: None,
             searching: false,
             address: String::new(),
@@ -254,11 +315,21 @@ impl App {
                     self.prompts.retain(|p| p.who != who);
                     self.note(format!("{who} cancelled pairing"), false);
                 }
-                Event::Receiving { who, name, size } => self.note(
-                    format!("Receiving {name} ({}) from {who}", human_size(size)),
-                    false,
-                ),
+                Event::Receiving { who, name, size } => {
+                    self.note(
+                        format!("Receiving {name} ({}) from {who}", human_size(size)),
+                        false,
+                    );
+                    self.receiving = Some((name, who, 0.0));
+                }
+                Event::ReceiveProgress {
+                    who,
+                    name,
+                    received,
+                    total,
+                } => self.receiving = Some((name, who, fraction(received, total))),
                 Event::Saved { who, path } => {
+                    self.receiving = None;
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                     self.transfer(
                         format!("Received {} from {who}", name.unwrap_or_default()),
@@ -266,6 +337,7 @@ impl App {
                     );
                 }
                 Event::NotSaved { who, error } => {
+                    self.receiving = None;
                     self.transfer(format!("A file from {who} was not saved: {error}"), true)
                 }
                 Event::Opened { who, url } => self.note(format!("{who} opened {url}"), false),
@@ -277,28 +349,34 @@ impl App {
                         format!("Sending {name} ({}) to {who}", human_size(size)),
                         false,
                     );
-                    self.sending = Some((name, who, 0.0));
+                    if let Some(b) = &mut self.batch {
+                        b.index += 1;
+                        b.name = name;
+                        b.file_size = size;
+                        b.file_sent = 0;
+                        b.waiting = false;
+                    }
                 }
-                Event::SendProgress {
-                    who,
-                    name,
-                    sent,
-                    total,
-                } => {
-                    let fraction = if total == 0 {
-                        1.0
-                    } else {
-                        sent as f32 / total as f32
-                    };
-                    self.sending = Some((name, who, fraction));
+                Event::SendProgress { sent, total, .. } => {
+                    if let Some(b) = &mut self.batch {
+                        b.file_size = total;
+                        b.file_sent = sent;
+                        b.waiting = sent >= total;
+                    }
                 }
                 Event::Sent { who, name } => {
-                    self.sending = None;
                     self.transfer(format!("Sent {name} to {who}"), false);
+                    if let Some(b) = &mut self.batch {
+                        b.arrived += 1;
+                    }
+                    self.file_done();
                 }
                 Event::NotSent { who, name, reason } => {
-                    self.sending = None;
                     self.transfer(format!("{name} was not sent to {who}: {reason}"), true);
+                    if let Some(b) = &mut self.batch {
+                        b.failed.push(format!("{name}: {reason}"));
+                    }
+                    self.file_done();
                 }
                 Event::Found(list) => {
                     self.searching = false;
@@ -323,16 +401,100 @@ impl App {
                 self.set_save_folder(slot, folder);
             }
         }
-        while let Ok((session_id, files)) = self.picked_rx.try_recv() {
+        while let Ok(files) = self.picked_rx.try_recv() {
             self.picking = false;
-            if files.is_empty() {
+            self.add_files(files);
+        }
+    }
+
+    /// Adds files to the "Files to send" list, skipping ones already there.
+    /// Folders are skipped with a note.
+    fn add_files(&mut self, files: Vec<PathBuf>) {
+        let mut folders = 0;
+        for path in files {
+            if path.is_dir() {
+                folders += 1;
                 continue;
             }
-            if let Some(host) = &self.host {
-                let _runtime = self.runtime.enter();
-                host.send_files(session_id, files);
+            if self.to_send.iter().any(|(p, _)| *p == path) {
+                continue;
             }
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            self.to_send.push((path, size));
+            self.banner = None;
         }
+        if folders > 0 {
+            self.note(
+                "Folders can't be sent yet; add the files inside them instead.",
+                true,
+            );
+        }
+    }
+
+    /// Starts sending files to a connected device, one after another.
+    fn start_send(&mut self, session_id: u64, who: &str, files: Vec<PathBuf>) -> bool {
+        let Some(host) = &self.host else { return false };
+        if files.is_empty() || self.batch.is_some() {
+            return false;
+        }
+        let total_bytes = files
+            .iter()
+            .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+            .sum();
+        let count = files.len();
+        let started = {
+            let _runtime = self.runtime.enter();
+            host.send_files(session_id, files)
+        };
+        if started {
+            self.banner = None;
+            self.batch = Some(Batch {
+                who: who.to_string(),
+                count,
+                index: 0,
+                name: String::new(),
+                file_size: 0,
+                file_sent: 0,
+                waiting: false,
+                total_bytes,
+                done_bytes: 0,
+                arrived: 0,
+                failed: Vec::new(),
+            });
+        }
+        started
+    }
+
+    /// One file of the batch finished (arrived or not); when it was the
+    /// last, shows how the batch went.
+    fn file_done(&mut self) {
+        let Some(b) = &mut self.batch else { return };
+        b.done_bytes += b.file_size;
+        b.file_sent = 0;
+        b.waiting = false;
+        if !b.finished() {
+            return;
+        }
+        let files = |n: usize| {
+            if n == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{n} files")
+            }
+        };
+        let text = if b.failed.is_empty() {
+            format!("\u{2713} {} arrived on {}", files(b.count), b.who)
+        } else if b.arrived == 0 {
+            format!("Nothing arrived on {}", b.who)
+        } else {
+            format!("{} of {} arrived on {}", b.arrived, files(b.count), b.who)
+        };
+        self.banner = Some(Banner {
+            text,
+            details: std::mem::take(&mut b.failed),
+            ok: b.arrived == b.count,
+        });
+        self.batch = None;
     }
 
     /// If a link started here with Connect dropped by itself, tries once to
@@ -436,20 +598,19 @@ impl App {
 
     /// Opens the desktop's file picker on its own thread (it waits for the
     /// person); the chosen files come back through `picked_rx`.
-    fn pick_files(&mut self, session_id: u64, who: &str) {
+    fn pick_files(&mut self) {
         if self.picking {
             return;
         }
         self.picking = true;
         let tx = self.picked_tx.clone();
         let ctx = self.ctx.clone();
-        let title = format!("Send files to {who}");
         std::thread::spawn(move || {
             let files = rfd::FileDialog::new()
-                .set_title(title)
+                .set_title("Add files to send (Ctrl or Shift to pick several)")
                 .pick_files()
                 .unwrap_or_default();
-            let _ = tx.send((session_id, files));
+            let _ = tx.send(files);
             ctx.request_repaint();
         });
     }
@@ -577,12 +738,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.take_events();
         let ctx = ui.ctx().clone();
+        self.dropped_files(&ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
             if self.host.is_some() {
                 ui.add_space(4.0);
                 self.tab_bar(ui);
                 self.connected_line(ui);
+                self.status_strips(ui);
                 ui.separator();
                 match self.tab {
                     tabs::Tab::Devices => self.devices_tab(ui),
