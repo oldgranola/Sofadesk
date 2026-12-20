@@ -103,14 +103,40 @@ object FileSending {
     }
 
     /**
-     * Sends one file on the Rust thread. [onProgress] gets the fraction sent
-     * (0 to 1), from a background thread.
+     * The name and size (in bytes, null if unknown) of chosen content,
+     * without copying it. Blocking.
      */
-    suspend fun send(remote: Remote, file: File, pcName: String, onProgress: (Float) -> Unit): ShareLine {
+    fun describe(context: Context, uri: Uri): Pair<String, Long?> {
+        var name: String? = null
+        var size: Long? = null
+        runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    name = c.getString(0)
+                    if (!c.isNull(1)) size = c.getLong(1)
+                }
+            }
+        }
+        val shown = (name ?: uri.lastPathSegment ?: "file").substringAfterLast('/').ifBlank { "file" }
+        return shown to size
+    }
+
+    /** The fraction (0 to 1) that `sent` is of `total`. */
+    fun fraction(sent: Long, total: Long): Float =
+        if (total <= 0L) 1f else (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+
+    /**
+     * Sends one file on the Rust thread. [onProgress] gets the bytes sent and
+     * the file's size, from a background thread. Once every byte is out, the
+     * PC still has to check the file before this returns.
+     */
+    suspend fun send(remote: Remote, file: File, pcName: String, onProgress: (Long, Long) -> Unit): ShareLine {
         val name = file.name
         val progress = object : SendProgress {
             override fun progress(sent: ULong, total: ULong) {
-                onProgress(if (total == 0uL) 1f else sent.toFloat() / total.toFloat())
+                onProgress(sent.toLong(), total.toLong())
             }
         }
         val result = withContext(Core.thread) { runCatching { remote.sendFile(file.absolutePath, progress) } }

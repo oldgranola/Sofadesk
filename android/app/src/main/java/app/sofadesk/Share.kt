@@ -188,8 +188,8 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun sendFile(remote: app.sofadesk.core.Remote, file: File) {
         val name = file.name
         current = name to 0f
-        lines += FileSending.send(remote, file, target) { fraction ->
-            viewModelScope.launch { current = name to fraction }
+        lines += FileSending.send(remote, file, target) { sent, total ->
+            viewModelScope.launch { current = name to FileSending.fraction(sent, total) }
         }
         current = null
     }
