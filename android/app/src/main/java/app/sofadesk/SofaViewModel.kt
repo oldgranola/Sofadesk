@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -32,6 +33,34 @@ data class PairQuestion(val requestId: ULong, val name: String, val code: String
 
 /** A file the PC wants to send, waiting for the person's answer. */
 data class IncomingOffer(val transferId: ULong, val name: String, val size: ULong)
+
+/** A file chosen on the Send tab; `size` is in bytes, null if unknown. */
+data class PickedFile(val uri: Uri, val name: String, val size: Long?)
+
+/**
+ * Files on their way to the PC: file [index] of [count] is [name].
+ * [waiting] means every byte of it is out and the PC is checking it.
+ */
+data class SendBatch(
+    val index: Int,
+    val count: Int,
+    val name: String,
+    val fileFraction: Float,
+    val totalFraction: Float,
+    val waiting: Boolean,
+)
+
+/** How a batch of files went: [arrived] of [count] arrived; [failed] says why the others did not. */
+data class SendSummary(val pc: String, val arrived: Int, val failed: List<String>, val count: Int) {
+    val ok: Boolean get() = failed.isEmpty()
+    val headline: String
+        get() = when {
+            failed.isEmpty() && count == 1 -> "✓ 1 file arrived on $pc"
+            failed.isEmpty() -> "✓ $count files arrived on $pc"
+            arrived == 0 -> "Nothing arrived on $pc"
+            else -> "$arrived of $count files arrived on $pc"
+        }
+}
 
 /** Which screen is showing. */
 enum class Screen { Devices, Pairing, Remote }
@@ -306,40 +335,98 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The file being sent from the Send tab and how far along (0 to 1). */
-    var sendCurrent by mutableStateOf<Pair<String, Float>?>(null)
+    /** Files chosen on the Send tab, waiting for the Send button. */
+    val toSend = mutableStateListOf<PickedFile>()
+    /** How far the files being sent have got, or null when nothing is sending. */
+    var batch by mutableStateOf<SendBatch?>(null)
         private set
     var sending by mutableStateOf(false)
+        private set
+    /** How the last batch went, shown until the person closes it. */
+    var summary by mutableStateOf<SendSummary?>(null)
         private set
     /** Results on the Send tab, newest last. */
     val sendLines = mutableStateListOf<ShareLine>()
 
-    /** Sends files picked on the Send tab to the connected PC. */
-    fun sendFiles(uris: List<Uri>) {
-        val r = remote ?: return
-        if (uris.isEmpty() || sending) return
-        sending = true
+    /** Adds files chosen in the picker to the list, skipping ones already there. */
+    fun addFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         val app = getApplication<Application>()
         viewModelScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                uris.filter { u -> toSend.none { it.uri == u } }
+                    .map { u -> FileSending.describe(app, u).let { (name, size) -> PickedFile(u, name, size) } }
+            }
+            toSend += picked.filter { p -> toSend.none { it.uri == p.uri } }
+            summary = null
+        }
+    }
+
+    fun removeFile(file: PickedFile) {
+        toSend.remove(file)
+    }
+
+    fun clearFiles() {
+        toSend.clear()
+    }
+
+    fun dismissSummary() {
+        summary = null
+    }
+
+    /** Sends the files in the list to the connected PC, one after another. */
+    fun sendPicked() {
+        val r = remote ?: return
+        if (toSend.isEmpty() || sending) return
+        val files = toSend.toList()
+        sending = true
+        summary = null
+        val app = getApplication<Application>()
+        val pc = pcName
+        val totalBytes = files.sumOf { it.size ?: 0L }
+        viewModelScope.launch {
+            var doneBytes = 0L
+            var arrived = 0
+            val failed = mutableListOf<String>()
             try {
-                for (uri in uris) {
+                files.forEachIndexed { i, picked ->
+                    batch = SendBatch(i + 1, files.size, picked.name, 0f, FileSending.fraction(doneBytes, totalBytes), false)
                     val file = withContext(Dispatchers.IO) {
-                        runCatching { FileSending.copyToScratch(app, uri) }
+                        runCatching { FileSending.copyToScratch(app, picked.uri) }
                     }.getOrElse {
-                        sendLines += ShareLine("Could not read a file: ${it.message}", false)
+                        val line = ShareLine("Could not read ${picked.name}: ${it.message}", false)
+                        sendLines += line
+                        failed += line.text
                         null
-                    } ?: continue
-                    val name = file.name
-                    sendCurrent = name to 0f
-                    sendLines += FileSending.send(r, file, pcName) { fraction ->
-                        viewModelScope.launch { sendCurrent = name to fraction }
                     }
-                    sendCurrent = null
+                    if (file != null) {
+                        val line = FileSending.send(r, file, pc) { sent, total ->
+                            viewModelScope.launch {
+                                if (!sending) return@launch
+                                batch = SendBatch(
+                                    index = i + 1,
+                                    count = files.size,
+                                    name = picked.name,
+                                    fileFraction = FileSending.fraction(sent, total),
+                                    totalFraction = FileSending.fraction(doneBytes + sent, totalBytes),
+                                    waiting = sent >= total,
+                                )
+                            }
+                        }
+                        sendLines += line
+                        if (line.ok == true) arrived++ else failed += line.text
+                        withContext(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+                    }
+                    doneBytes += picked.size ?: 0L
+                    toSend.remove(picked)
                 }
             } finally {
                 withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
-                sendCurrent = null
+                batch = null
                 sending = false
+                val result = SendSummary(pc, arrived, failed.toList(), files.size)
+                summary = result
+                Toast.makeText(app, result.headline, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -360,7 +447,7 @@ class SofaViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val file = withContext(Dispatchers.IO) { FileSending.textToScratch(app, t) }
-                sendLines += FileSending.send(r, file, pcName) {}
+                sendLines += FileSending.send(r, file, pcName) { _, _ -> }
             } finally {
                 withContext(Dispatchers.IO) { FileSending.cleanUp(app) }
                 sending = false

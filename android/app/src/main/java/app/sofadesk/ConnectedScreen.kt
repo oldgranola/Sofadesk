@@ -23,6 +23,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -68,6 +72,16 @@ fun ConnectedScreen(model: SofaViewModel) {
             Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Devices") })
         }
         ConnectedLine(model.pcName, onSettings = { settings = true })
+        model.batch?.let { b ->
+            // On every tab, so leaving the Send tab doesn't hide it.
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(
+                    "Sending file ${b.index} of ${b.count} to ${model.pcName}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                LinearProgressIndicator(progress = { b.totalFraction }, modifier = Modifier.fillMaxWidth())
+            }
+        }
         model.receiving?.let { (name, fraction) ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text("Receiving $name")
@@ -154,7 +168,7 @@ fun humanSize(bytes: ULong): String {
 @Composable
 private fun SendScreen(model: SofaViewModel) {
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        model.sendFiles(uris)
+        model.addFiles(uris)
     }
     var text by remember { mutableStateOf("") }
     val focus = LocalFocusManager.current
@@ -167,12 +181,60 @@ private fun SendScreen(model: SofaViewModel) {
         Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        model.summary?.let { SummaryCard(it, onClose = { model.dismissSummary() }) }
         Text("Files are saved on the PC in Downloads/SofaDesk. Files the PC sends arrive in this phone's Downloads/SofaDesk.")
-        Button(
+        OutlinedButton(
             onClick = { pickFiles.launch(arrayOf("*/*")) },
             enabled = !model.sending,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Choose files to send") }
+        ) { Text(if (model.toSend.isEmpty()) "Add files" else "Add more files") }
+        Text(
+            "Tip: in the file picker, press and hold a file to choose several at once.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (model.toSend.isNotEmpty()) {
+            Text("Files to send", style = MaterialTheme.typography.titleSmall)
+            model.toSend.forEach { file ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        file.name + (file.size?.let { "  (${humanSize(it.toULong())})" } ?: ""),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!model.sending) {
+                        IconButton(onClick = { model.removeFile(file) }) { Text("✕") }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { model.sendPicked() },
+                    enabled = !model.sending,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    val n = model.toSend.size
+                    Text(if (n == 1) "Send 1 file" else "Send $n files")
+                }
+                if (!model.sending) {
+                    TextButton(onClick = { model.clearFiles() }) { Text("Clear") }
+                }
+            }
+        }
+        model.batch?.let { b ->
+            Text("File ${b.index} of ${b.count}: ${b.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            LinearProgressIndicator(progress = { b.fileFraction }, modifier = Modifier.fillMaxWidth())
+            if (b.waiting) {
+                Text(
+                    "Waiting for ${model.pcName} to confirm it arrived...",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (b.count > 1) {
+                Text("All files", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(progress = { b.totalFraction }, modifier = Modifier.fillMaxWidth())
+            }
+        }
 
         Text("A link opens in the PC's browser; other text is saved as a note.")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -187,9 +249,8 @@ private fun SendScreen(model: SofaViewModel) {
             FilledTonalButton(onClick = sendText, enabled = !model.sending) { Text("Send") }
         }
 
-        model.sendCurrent?.let { (name, fraction) ->
-            Text("Sending $name")
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        if (model.sendLines.isNotEmpty()) {
+            Text("History", style = MaterialTheme.typography.titleSmall)
         }
         model.sendLines.asReversed().forEach { line ->
             Text(
@@ -207,5 +268,27 @@ private fun SendScreen(model: SofaViewModel) {
             "SofaDesk ${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+/** How the last batch of files went, with a close button. */
+@Composable
+private fun SummaryCard(summary: SendSummary, onClose: () -> Unit) {
+    val colors = if (summary.ok) {
+        CardDefaults.cardColors(containerColor = Color(0xFFDFF3E0), contentColor = Color(0xFF1B5E20))
+    } else {
+        CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        )
+    }
+    Card(colors = colors, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(summary.headline, style = MaterialTheme.typography.titleMedium)
+                summary.failed.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            IconButton(onClick = onClose) { Text("✕") }
+        }
     }
 }
