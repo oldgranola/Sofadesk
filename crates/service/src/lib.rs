@@ -853,9 +853,20 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-/// Whether this desktop session is Wayland (remote input needs X11 for now).
-pub fn is_wayland() -> bool {
-    std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
+/// A note for people on a Wayland desktop where remote mouse and keyboard have
+/// not been tested. `None` where they are known to work: X11, and Wayland on
+/// Cinnamon (confirmed on Linux Mint 27).
+pub fn untested_wayland_note() -> Option<&'static str> {
+    let var = |name| std::env::var(name).unwrap_or_default();
+    untested_wayland(&var("XDG_SESSION_TYPE"), &var("XDG_CURRENT_DESKTOP")).then_some(
+        "Remote mouse and keyboard have not been tested on this Wayland desktop. \
+         If they don't work, log in with an X11 session instead.",
+    )
+}
+
+fn untested_wayland(session_type: &str, desktop: &str) -> bool {
+    session_type.eq_ignore_ascii_case("wayland")
+        && magnifier::Desktop::from_xdg(desktop) != Some(magnifier::Desktop::Cinnamon)
 }
 
 /// Opens a web address in the default browser. Only http and https links are
@@ -878,7 +889,16 @@ fn is_web_url(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{human_size, is_web_url};
+    use super::{human_size, is_web_url, untested_wayland};
+
+    #[test]
+    fn wayland_note_only_shows_on_untested_desktops() {
+        assert!(!untested_wayland("wayland", "X-Cinnamon"));
+        assert!(untested_wayland("wayland", "ubuntu:GNOME"));
+        assert!(untested_wayland("Wayland", ""));
+        assert!(!untested_wayland("x11", "ubuntu:GNOME"));
+        assert!(!untested_wayland("", ""));
+    }
 
     #[test]
     fn sizes_read_well() {
