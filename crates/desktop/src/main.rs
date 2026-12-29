@@ -22,7 +22,9 @@ use sofadesk_core::message::DeviceKind;
 use sofadesk_core::net::{
     DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NetError, NodeConfig, PeerInfo,
 };
-use sofadesk_service::{Event, Host, HostConfig, PairPrompt, SaveRules, human_size, is_wayland};
+use sofadesk_service::{
+    Event, Host, HostConfig, PairPrompt, SaveRules, human_size, untested_wayland_note,
+};
 
 /// How many activity lines to keep.
 const ACTIVITY_LINES: usize = 100;
@@ -243,12 +245,10 @@ impl App {
             }
             Err(e) => app.start_error = Some(e),
         }
-        if is_wayland() && !app.dry_run {
-            app.note(
-                "This desktop uses Wayland: remote mouse and keyboard may not work yet. \
-                 Linux Mint Cinnamon's normal (X11) session is supported.",
-                true,
-            );
+        if let Some(note) = untested_wayland_note()
+            && !app.dry_run
+        {
+            app.note(note, true);
         }
         app
     }

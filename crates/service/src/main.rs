@@ -11,7 +11,7 @@ use clap::Parser;
 use sofadesk_core::identity;
 use sofadesk_core::message::DeviceKind;
 use sofadesk_core::net::{DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT, NodeConfig};
-use sofadesk_service::{Event, Host, HostConfig, SaveRules, human_size, is_wayland};
+use sofadesk_service::{Event, Host, HostConfig, SaveRules, human_size, untested_wayland_note};
 
 #[derive(Parser)]
 #[command(
@@ -60,9 +60,10 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         .name
         .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
 
-    if is_wayland() && !args.dry_run {
-        eprintln!("Note: this desktop uses Wayland. Remote mouse and keyboard may not work yet;");
-        eprintln!("      Linux Mint Cinnamon's normal (X11) session is supported.");
+    if let Some(note) = untested_wayland_note()
+        && !args.dry_run
+    {
+        eprintln!("Note: {note}");
     }
 
     // The same save folders as the window's Settings tab; --downloads wins.
