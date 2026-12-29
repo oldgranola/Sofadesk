@@ -19,7 +19,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["accesskit"
 gethostname = "1.1.0"
 open = "5.4.5"
 # The desktop's own file picker (through the XDG portal on Linux).
-rfd = "0.17.2"
+rfd = "0.18.0"
 sofadesk-core.workspace = true
 sofadesk-service = { path = "../service" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time"] }

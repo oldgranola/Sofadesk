@@ -13,10 +13,12 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 
+mod picker;
 mod tabs;
 
 use clap::Parser;
 use eframe::egui;
+use picker::{Picked, Picker};
 use sofadesk_core::identity::{self, DeviceId};
 use sofadesk_core::message::DeviceKind;
 use sofadesk_core::net::{
@@ -133,6 +135,13 @@ fn fraction(part: u64, whole: u64) -> f32 {
     }
 }
 
+/// Whether files can be dragged onto the window. The window library does not
+/// support that yet when it runs directly on Wayland.
+fn can_drop_files() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    !cfg!(target_os = "linux") || !(set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET"))
+}
+
 /// One line in the activity list.
 struct Line {
     at: Instant,
@@ -153,11 +162,8 @@ struct App {
     connected: Vec<String>,
     /// A paired device waiting for "Forget?" to be confirmed.
     confirm_forget: Option<(DeviceId, String)>,
-    /// Files chosen in the file picker, for the Send tab's list.
-    picked_tx: mpsc::Sender<Vec<PathBuf>>,
-    picked_rx: mpsc::Receiver<Vec<PathBuf>>,
-    /// The file picker is open.
-    picking: bool,
+    /// The desktop's file or folder window, for the Send and Settings tabs.
+    picker: Picker,
     /// The Send tab's "Files to send" list, with each file's size.
     to_send: Vec<(PathBuf, u64)>,
     /// Files being sent now.
@@ -189,9 +195,6 @@ struct App {
     retried: bool,
     /// The settings folder, where the Settings tab saves.
     settings_dir: Option<PathBuf>,
-    /// Folders chosen in the folder picker, for the Settings tab.
-    folder_tx: mpsc::Sender<(tabs::SaveSlot, Option<PathBuf>)>,
-    folder_rx: mpsc::Receiver<(tabs::SaveSlot, Option<PathBuf>)>,
     ctx: egui::Context,
 }
 
@@ -203,12 +206,8 @@ impl App {
             .build()
             .expect("start the background runtime");
         let (ui_tx, ui_rx) = mpsc::channel();
-        let (picked_tx, picked_rx) = mpsc::channel();
-        let (folder_tx, folder_rx) = mpsc::channel();
         let mut app = Self {
-            picked_tx,
-            picked_rx,
-            picking: false,
+            picker: Picker::new(),
             to_send: Vec::new(),
             batch: None,
             banner: None,
@@ -225,8 +224,6 @@ impl App {
             reconnect: None,
             retried: false,
             settings_dir: None,
-            folder_tx,
-            folder_rx,
             ctx: ctx.clone(),
             runtime,
             host: None,
@@ -395,15 +392,13 @@ impl App {
                 Event::Problem(message) => self.note(message, true),
             }
         }
-        while let Ok((slot, folder)) = self.folder_rx.try_recv() {
-            self.picking = false;
-            if let Some(folder) = folder {
-                self.set_save_folder(slot, folder);
+        while let Some(picked) = self.picker.answer() {
+            match picked {
+                Picked::Files(files) => self.add_files(files),
+                Picked::Folder(slot, folder) => self.set_save_folder(slot, folder),
+                Picked::Nothing => {}
+                Picked::Failed => self.picker_failed(),
             }
-        }
-        while let Ok(files) = self.picked_rx.try_recv() {
-            self.picking = false;
-            self.add_files(files);
         }
     }
 
@@ -597,21 +592,30 @@ impl App {
     }
 
     /// Opens the desktop's file picker on its own thread (it waits for the
-    /// person); the chosen files come back through `picked_rx`.
+    /// person); the chosen files come back through `picker`.
     fn pick_files(&mut self) {
-        if self.picking {
-            return;
-        }
-        self.picking = true;
-        let tx = self.picked_tx.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let files = rfd::FileDialog::new()
+        self.picker.open(&self.ctx, || {
+            rfd::FileDialog::new()
                 .set_title("Add files to send (Ctrl or Shift to pick several)")
                 .pick_files()
-                .unwrap_or_default();
-            let _ = tx.send(files);
-            ctx.request_repaint();
+                .filter(|files| !files.is_empty())
+                .map_or(Picked::Nothing, Picked::Files)
+        });
+    }
+
+    /// Says on every tab that the file or folder window did not open.
+    fn picker_failed(&mut self) {
+        let text = "The file window did not open";
+        self.note(text, true);
+        let hint = if can_drop_files() {
+            "To send files, drag them from your file manager onto this window."
+        } else {
+            "Try again, or restart the PC if it keeps happening."
+        };
+        self.banner = Some(Banner {
+            text: text.into(),
+            details: vec![hint.into()],
+            ok: false,
         });
     }
 
