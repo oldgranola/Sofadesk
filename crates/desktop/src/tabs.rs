@@ -7,7 +7,8 @@ use sofadesk_core::net::{FoundVia, PeerInfo};
 use sofadesk_core::presets::default_buttons;
 use sofadesk_service::{Connected, SaveRules, human_size};
 
-use crate::{App, ago, kind_label};
+use crate::picker::Picked;
+use crate::{App, ago, can_drop_files, kind_label};
 
 /// Which tab is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -385,7 +386,7 @@ impl App {
                  SofaDesk on your phone so it connects.",
             );
         }
-        let busy = self.picking || self.batch.is_some();
+        let busy = self.picker.is_waiting() || self.batch.is_some();
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let label = if self.to_send.is_empty() {
@@ -401,6 +402,7 @@ impl App {
                 self.pick_files();
             }
         });
+        self.waiting_for_window(ui);
         ui.label(
             egui::RichText::new(
                 "Tip: hold Ctrl or Shift in the file window to pick several at once. \
@@ -675,11 +677,13 @@ impl App {
         let mut choose = None;
 
         ui.heading("Received files");
+        self.waiting_for_window(ui);
+        let picking = self.picker.is_waiting();
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                folder_row(ui, SaveSlot::Main, &rules.folder, self.picking, &mut choose);
+                folder_row(ui, SaveSlot::Main, &rules.folder, picking, &mut choose);
                 ui.label(
                     egui::RichText::new("Files go here unless a rule below sends them elsewhere.")
                         .weak(),
@@ -699,7 +703,7 @@ impl App {
                             SaveSlot::Documents,
                         ] {
                             let folder = slot.folder(&mut rules).clone();
-                            folder_row(ui, slot, &folder, self.picking, &mut choose);
+                            folder_row(ui, slot, &folder, picking, &mut choose);
                         }
                         ui.label(
                             egui::RichText::new("Anything else goes to the Received files folder.")
@@ -755,25 +759,47 @@ impl App {
 
     /// Opens the desktop's folder picker on its own thread.
     fn pick_folder(&mut self, slot: SaveSlot) {
-        if self.picking {
-            return;
-        }
         let Some(host) = &self.host else { return };
         let mut rules = host.save_rules();
         let start = slot.folder(&mut rules).clone();
-        self.picking = true;
-        let tx = self.folder_tx.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        self.picker.open(&self.ctx, move || {
             let mut dialog =
                 rfd::FileDialog::new().set_title(format!("Folder for {}", slot.label()));
             // Start in the current folder, or the nearest one that exists.
             if let Some(existing) = start.ancestors().find(|p| p.is_dir()) {
                 dialog = dialog.set_directory(existing);
             }
-            let _ = tx.send((slot, dialog.pick_folder()));
-            ctx.request_repaint();
+            dialog
+                .pick_folder()
+                .map_or(Picked::Nothing, |folder| Picked::Folder(slot, folder))
         });
+    }
+
+    /// While the desktop's file or folder window is awaited: says so, with a
+    /// way out in case it never opens.
+    fn waiting_for_window(&mut self, ui: &mut egui::Ui) {
+        if !self.picker.is_waiting() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Waiting for the file window...");
+            if ui
+                .button("Stop waiting")
+                .on_hover_text("Use this if no file window appears")
+                .clicked()
+            {
+                self.picker.stop_waiting();
+            }
+        });
+        if can_drop_files() && self.tab == Tab::Send {
+            ui.label(
+                egui::RichText::new(
+                    "No window? Press Stop waiting, then drag the files onto this window.",
+                )
+                .small(),
+            );
+        }
     }
 }
 

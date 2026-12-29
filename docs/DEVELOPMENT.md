@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Needs Rust 1.91 or newer (install from https://rustup.rs).
+Needs Rust 1.92 or newer (install from https://rustup.rs).
 
 ```
 cargo build
@@ -108,7 +108,8 @@ same service as `sofadeskd` inside a window, so no terminal is needed:
 - **Send:** choose a connected device. **Add files...** (the desktop's own
   file picker: any folder, mounted drive or network share; Ctrl or Shift
   picks several) or dragging files onto the window puts them on a **Files to
-  send** list; remove any with the cross, then **Send N files**. While
+  send** list. If the file window never appears, **Stop waiting** brings the
+  button back. On the list, remove any with the cross, then **Send N files**. While
   sending it shows "File 2 of 5" with a bar for the file and one for the
   batch, then "Waiting for (device) to confirm it arrived". When the batch
   ends, a banner under the tabs (on every tab) says how many arrived and

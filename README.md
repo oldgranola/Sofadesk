@@ -136,7 +136,7 @@ one: [docs/RELEASES.md](docs/RELEASES.md).
 
 ## Build
 
-Needs Rust 1.91 or newer.
+Needs Rust 1.92 or newer.
 
 ```
 cargo build
