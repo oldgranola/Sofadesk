@@ -91,11 +91,18 @@ controls and notifications. See [Phases](#phases) below.
 
 | Platform | Status |
 | --- | --- |
-| Linux (X11) | Works. Wayland desktops can run the app, but remote mouse and keyboard may not work yet. |
+| Linux (X11) | Works. |
+| Linux (Wayland) | Works on Linux Mint 27 (Cinnamon), including the phone's mouse and keyboard. Other Wayland desktops have not been tested. |
 | Windows | Works (installer on the Releases page). |
 | Android | Works. |
 | macOS | Not supported yet. |
 | iPhone and iPad (iOS) | Not supported yet. |
+
+**Lens button does nothing?** In version 0.1.4 and earlier on Linux Mint, Lens
+has no visible effect while the desktop's zoom is at 1. Press **Zoom in** on
+the phone once, or open System Settings > Accessibility > Visual tab, turn the
+zoom toggle on, and raise the zoom from 1 to 1.5 or more. Later versions do
+this for you.
 
 **Help wanted on Apple devices.** macOS and iOS apps are planned but need
 someone who can build and test on their own Mac, iPhone or iPad. If that is

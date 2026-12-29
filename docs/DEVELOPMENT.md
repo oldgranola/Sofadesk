@@ -54,9 +54,11 @@ To act as a second device on the same computer, add
 `--config-dir /tmp/sofadesk-test --name Test` to the command.
 
 Network ports: UDP 47020 (encrypted connections) and UDP 47021 (search).
-mDNS uses UDP 5353. Remote mouse and keyboard need an X11 desktop session
-(Linux Mint Cinnamon's normal session); Wayland is not supported yet. If a firewall is on (`sudo ufw status`), allow them with
+mDNS uses UDP 5353. If a firewall is on (`sudo ufw status`), allow them with
 `sudo ufw allow 47020:47021/udp`.
+
+Remote mouse and keyboard work on X11, and on Wayland on Linux Mint 27
+(Cinnamon). Other Wayland desktops have not been tested.
 
 ## Lens and zoom buttons
 
@@ -78,7 +80,11 @@ is needed.
 
 An old Alt+Super+8 custom shortcut from the KDE Connect setup does no harm
 but is no longer needed. On Windows, see "SofaDesk on Windows" below.
-Wayland support comes later.
+
+In version 0.1.4 and earlier, Lens has no visible effect while the zoom is at
+1x. Press **Zoom in** on the phone once, or open System Settings >
+Accessibility > Visual tab, turn the zoom toggle on, and raise the zoom to 1.5
+or more.
 
 ## The desktop window
 
