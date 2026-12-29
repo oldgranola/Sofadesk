@@ -64,7 +64,9 @@ The phone's **Lens**, **Zoom in** and **Zoom out** buttons control the
 desktop's screen magnifier directly. No custom keyboard shortcut or script
 is needed.
 
-- **Lens** turns the magnifier on and off.
+- **Lens** turns the magnifier on and off. If the zoom is at 1x (normal size,
+  the Cinnamon default), turning it on also raises the zoom to 1.5x, because at
+  1x nothing would look different. A higher zoom stays as it is.
 - **Zoom in** / **Zoom out** change the magnification in steps of 0.5x,
   from 1x to 10x. They do not turn the lens on by themselves.
 - On Cinnamon (Linux Mint) and GNOME this works through the desktop's own

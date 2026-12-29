@@ -4,8 +4,9 @@
 //! On Linux Mint (Cinnamon) and GNOME the magnifier is driven by two desktop
 //! settings: whether it is on, and how much it magnifies. Changing them with
 //! `gsettings` works the same on X11 and Wayland, and needs no keyboard
-//! shortcut or script. Lens turns the magnifier on and off; zoom in and out
-//! change how much it magnifies (also while it is off, ready for next time).
+//! shortcut or script. Lens turns the magnifier on and off (raising the zoom
+//! to 1.5x if it is at normal size, so the lens shows); zoom in and out change
+//! how much it magnifies (also while it is off, ready for next time).
 //!
 //! Other Linux desktops get the old keyboard shortcuts instead; see
 //! [`sofadesk_core::presets::magnifier_fallback`]. Windows has its own
@@ -21,6 +22,8 @@ pub const ZOOM_STEP: f64 = 0.5;
 pub const ZOOM_MIN: f64 = 1.0;
 /// The most magnification.
 pub const ZOOM_MAX: f64 = 10.0;
+/// The magnification Lens starts with when the zoom is at normal size.
+pub const LENS_START_ZOOM: f64 = ZOOM_MIN + ZOOM_STEP;
 
 /// A desktop whose magnifier SofaDesk can control directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,13 +112,17 @@ pub fn apply(
     let mag = desktop.magnifier_schema();
     match action {
         MagnifierAction::Toggle => {
-            let on = settings.get(apps, "screen-magnifier-enabled")? == "true";
-            settings.set(
-                apps,
-                "screen-magnifier-enabled",
-                if on { "false" } else { "true" },
-            )?;
-            Ok(if on { "lens off" } else { "lens on" }.into())
+            if settings.get(apps, "screen-magnifier-enabled")? == "true" {
+                settings.set(apps, "screen-magnifier-enabled", "false")?;
+                return Ok("lens off".into());
+            }
+            let raised = raise_from_normal_size(mag, settings);
+            settings.set(apps, "screen-magnifier-enabled", "true")?;
+            Ok(if raised {
+                format!("lens on, zoom {LENS_START_ZOOM}x")
+            } else {
+                "lens on".into()
+            })
         }
         MagnifierAction::ZoomIn | MagnifierAction::ZoomOut => {
             let current: f64 = settings
@@ -134,6 +141,22 @@ pub fn apply(
             Ok(format!("zoom {next}x"))
         }
     }
+}
+
+/// At normal size the lens would be on but nothing would look different (and
+/// 1x is Cinnamon's default), so raise the zoom one step. A higher zoom is the
+/// user's choice and stays. Returns whether the zoom was raised; if the setting
+/// can't be read or changed, Lens should still work, so that is not an error.
+fn raise_from_normal_size(mag: &str, settings: &mut impl Settings) -> bool {
+    let at_normal_size = settings
+        .get(mag, "mag-factor")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .is_some_and(|zoom| zoom <= ZOOM_MIN);
+    at_normal_size
+        && settings
+            .set(mag, "mag-factor", &format!("{LENS_START_ZOOM:.2}"))
+            .is_ok()
 }
 
 #[cfg(test)]
@@ -170,6 +193,22 @@ mod tests {
         f
     }
 
+    fn zoom(s: &mut Fake) -> f64 {
+        s.get("org.cinnamon.desktop.a11y.magnifier", "mag-factor")
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    fn lens_is_on(s: &mut Fake) -> bool {
+        s.get(
+            "org.cinnamon.desktop.a11y.applications",
+            "screen-magnifier-enabled",
+        )
+        .unwrap()
+            == "true"
+    }
+
     #[test]
     fn desktops_are_recognised() {
         assert_eq!(Desktop::from_xdg("X-Cinnamon"), Some(Desktop::Cinnamon));
@@ -189,6 +228,46 @@ mod tests {
             apply(Desktop::Cinnamon, MagnifierAction::Toggle, &mut s).unwrap(),
             "lens off"
         );
+    }
+
+    #[test]
+    fn lens_on_at_normal_size_raises_the_zoom_so_it_shows() {
+        let mut s = cinnamon(false, "1.0");
+        assert_eq!(
+            apply(Desktop::Cinnamon, MagnifierAction::Toggle, &mut s).unwrap(),
+            "lens on, zoom 1.5x"
+        );
+        assert_eq!(zoom(&mut s), 1.5);
+        assert!(lens_is_on(&mut s));
+    }
+
+    #[test]
+    fn lens_on_keeps_a_zoom_that_is_already_higher() {
+        for factor in ["1.25", "1.5", "3.0"] {
+            let mut s = cinnamon(false, factor);
+            apply(Desktop::Cinnamon, MagnifierAction::Toggle, &mut s).unwrap();
+            assert_eq!(zoom(&mut s), factor.parse::<f64>().unwrap());
+        }
+    }
+
+    #[test]
+    fn lens_off_leaves_the_zoom_alone() {
+        let mut s = cinnamon(true, "1.0");
+        assert_eq!(
+            apply(Desktop::Cinnamon, MagnifierAction::Toggle, &mut s).unwrap(),
+            "lens off"
+        );
+        assert_eq!(zoom(&mut s), 1.0);
+    }
+
+    #[test]
+    fn lens_still_turns_on_when_the_zoom_cannot_be_read() {
+        let mut s = cinnamon(false, "unknown");
+        assert_eq!(
+            apply(Desktop::Cinnamon, MagnifierAction::Toggle, &mut s).unwrap(),
+            "lens on"
+        );
+        assert!(lens_is_on(&mut s));
     }
 
     #[test]
