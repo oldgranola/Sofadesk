@@ -53,6 +53,8 @@ private const val TAP_MILLIS = 250L
 private val TOP_ROW = listOf("lens", "zoom-out", "zoom-in", "escape", "full-screen")
 /** Buttons that live on the Remote tab rather than the Browser tab. */
 val REMOTE_BUTTONS = TOP_ROW.toSet() + setOf("back", "forward")
+/** Plain keys (label, keys) after the Browser tab's buttons, for menus such as Kodi's. */
+private val BROWSER_KEYS = listOf("Backspace" to "backspace", "↑ Up" to "up")
 
 /**
  * The remote: a big touchpad, then Lens, Z-, Z+, Esc, F11 and the keyboard
@@ -109,8 +111,8 @@ fun RemoteScreen(model: SofaViewModel) {
 }
 
 /**
- * The Browser tab: the browser buttons, a smaller touchpad, and the text
- * box with Send, Enter and Backspace.
+ * The Browser tab: the browser buttons, Backspace and Up keys, a smaller
+ * touchpad, and the text box with Send, Enter and Backspace.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -133,6 +135,12 @@ fun BrowserScreen(model: SofaViewModel) {
                     onClick = { model.send(Action.Button(button.id)) },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) { Text(button.label) }
+            }
+            BROWSER_KEYS.forEach { (label, keys) ->
+                FilledTonalButton(
+                    onClick = { model.send(Action.Keys(keys)) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) { Text(label) }
             }
         }
 

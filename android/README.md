@@ -22,6 +22,8 @@ updating and the release key.
     Forward, Esc, F11, Zoom out, Zoom in, Lens) plus browser buttons (new tab,
     close tab, next and previous tab, reload, address bar, page up and down).
     The keys each button sends come from `crates/core/src/presets.rs`.
+    The Browser tab also has Backspace and Up keys, handy for menus such as
+    Kodi's; those are plain keys set in `RemoteScreen.kt`.
     Lens and Zoom control the PC's screen magnifier directly (see
     docs/DEVELOPMENT.md, "Lens and zoom buttons").
   - A touchpad: drag to move, tap to click, two-finger tap to right-click,
