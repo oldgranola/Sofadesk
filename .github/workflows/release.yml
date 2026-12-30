@@ -176,13 +176,13 @@ jobs:
           **Linux (Debian, Ubuntu, Linux Mint 21.3 and newer):** download the \`.deb\` and run
           \`sudo apt install ./sofadesk_${VERSION}-1_amd64.deb\` in the folder you saved it to.
           Installing a newer .deb the same way updates SofaDesk and keeps your pairings.
-          Already have SofaDesk 0.1.1 or newer? Just run \`sofadesk-update\`.
+          Already have a version newer than 0.1.5? Just run \`sofadesk-update\`. From 0.1.5 or older, install the .deb by hand this once.
 
           **Windows 10 and 11:** download \`SofaDesk-Setup-${VERSION}.exe\` and run it. If Windows says
           "Windows protected your PC", click More info, then Run anyway (the installer is not code-signed yet).
           To update, run the newer installer: it replaces the old version and keeps your pairings and settings.
 
-          **Android 8 and newer:** open this page on the phone (signed in to GitHub), download \`SofaDesk-${VERSION}.apk\`
+          **Android 8 and newer:** open this page on the phone, download \`SofaDesk-${VERSION}.apk\`
           and tap it. Allow installing from your browser if asked. A newer APK installs over the old one as an update.
           NOTES
           gh release create "${GITHUB_REF_NAME}" files/* \

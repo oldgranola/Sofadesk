@@ -16,8 +16,7 @@ It installs:
 ## 1. Get the installer
 
 Official versions: download the `.deb` from the
-[Releases page](https://github.com/oldgranola/sofadesk/releases) (sign in to
-GitHub first while the repository is private).
+[Releases page](https://github.com/oldgranola/sofadesk/releases).
 
 Test builds: from a pull request or from the **Linux installer** run on
 GitHub, open the **Checks** tab (or **Actions** > **Linux installer** > the
@@ -58,19 +57,10 @@ If SofaDesk ever says **"SofaDesk is already running"**, an older copy is
 still open (for example after installing a .deb by double-clicking it).
 Close it, or run `pkill -f sofadesk-desktop`, then open SofaDesk again.
 
-**GitHub access (needed while the repository is private).** One of these, once:
-
-- If you use the GitHub command `gh` and are signed in (`gh auth login`),
-  nothing else is needed.
-- Otherwise save a read-only token:
-  1. Open https://github.com/settings/personal-access-tokens/new
-  2. Name: `sofadesk-update`. Expiration: your choice (up to a year; make a
-     new one when it runs out).
-  3. Repository access: **Only select repositories** > `oldgranola/sofadesk`.
-  4. Permissions > Repository permissions > **Contents: Read-only**.
-  5. Click **Generate token** and copy it.
-  6. Run `sofadesk-update --set-token` and paste it. It is saved in
-     `~/.config/sofadesk/github-token`, readable only by you.
+No GitHub account or token is needed. In 0.1.5 and older, the command still
+asks for one: install the newest `.deb` by hand once (steps 1 and 2), and
+`sofadesk-update` works on its own from then on. A token saved earlier in
+`~/.config/sofadesk/github-token` is no longer used and can be deleted.
 
 ## 3. Start it
 

@@ -78,22 +78,14 @@ The version code of a release comes from the version: 0.2.0 is 2000, 1.4.3 is
 
 ## Updating the phone app
 
-Download the new APK from the Releases page on the phone (signed in to
-GitHub) and tap it. Or use the free **Obtainium** app, which watches the
+Download the new APK from the Releases page on the phone and tap
+it. Or use the free **Obtainium** app, which watches the
 Releases page and offers updates: add the app with the URL
-`https://github.com/oldgranola/sofadesk`, and, while the repository is
-private, a GitHub personal access token (fine-grained, read-only access to
-this repository's Contents) in Obtainium's GitHub settings.
+`https://github.com/oldgranola/sofadesk`. No GitHub account is needed.
 
 ## Updating SofaDesk on Linux
 
 `sofadesk-update` (in the .deb since 0.1.1) installs the newest release from
-the command line. Setup and GitHub access: docs/INSTALL-LINUX.md, "Updating
-from the command line". Release .debs are `<version>-1`; test builds are
+the command line, with no GitHub account or token (0.1.5 and older still ask
+for one). Details: docs/INSTALL-LINUX.md. Release .debs are `<version>-1`; test builds are
 `<version>~testN`, which apt always sorts below the release.
-
-## Downloads from a private repository
-
-While the repository is private, release files can only be downloaded by
-someone signed in to GitHub with access to it (on the phone too: sign in to
-github.com in the phone's browser first).
